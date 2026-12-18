@@ -3,6 +3,8 @@ import os
 import re
 import tempfile
 from datetime import datetime
+from urllib.parse import unquote, urljoin
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import numpy as np
 import pandas as pd
 import openpyxl
@@ -334,14 +336,17 @@ def detect_poi_columns(columns):
 def extract_latlon(val):
     if val is None:
         return None, None
-    s = str(val).strip()
-    if not s or s.lower() == "nan":
+    s_raw = str(val).strip()
+    if not s_raw or s_raw.lower() == "nan":
         return None, None
+    # Decode URL-encoding (contoh: %2C -> koma, %40 -> @, continue=...)
+    s = unquote(unquote(s_raw))
 
     patterns = [
-        r"[?&](?:query|q|viewpoint)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
-        r"@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
         r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)",
+        r"@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
+        r"[?&](?:query|q|viewpoint|ll|sll|center|destination)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
+        r"/search/(-?\d+\.\d+)\s*,\s*\+?(-?\d+\.\d+)",
         r"^(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)$",
     ]
     for pattern in patterns:
@@ -373,28 +378,59 @@ def extract_latlon(val):
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def resolve_short_maps_url(url: str):
-    """Mengikuti redirect link pendek maps.app.goo.gl / goo.gl / share.google untuk mengambil lat,lon."""
+    """Mengikuti hop redirect HTTP Location secara cepat (tanpa download HTML berat) untuk maps.app.goo.gl / goo.gl / share.google."""
     import requests
     if not url:
         return None, None
-    s = str(url).strip()
-    if not s.startswith("http"):
+    cur = str(url).strip()
+    if not cur.startswith("http"):
         return None, None
-    lat, lon = extract_latlon(s)
+    lat, lon = extract_latlon(cur)
     if lat is not None:
         return lat, lon
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+        "Accept-Language": "id-ID,id;q=0.9,en;q=0.8",
+    }
+    session = requests.Session()
+    session.headers.update(headers)
+
     try:
-        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-        resp = requests.get(s, allow_redirects=True, timeout=6, headers=headers)
-        lat, lon = extract_latlon(resp.url)
+        # 1. Ikuti redirect hop-by-hop (hanya baca header Location -> sangat cepat!)
+        for _ in range(7):
+            resp = session.get(cur, allow_redirects=False, timeout=8, stream=True)
+            loc = resp.headers.get("Location") or resp.headers.get("location")
+            resp.close()
+            if not loc:
+                break
+            next_url = urljoin(cur, loc)
+            lat, lon = extract_latlon(next_url)
+            if lat is not None:
+                return lat, lon
+            # Jika diarahkan ke halaman consent.google.com, ambil parameter continue=
+            if "continue=" in next_url:
+                m_cont = re.search(r"[?&]continue=([^&]+)", next_url)
+                if m_cont:
+                    cont_url = unquote(m_cont.group(1))
+                    lat, lon = extract_latlon(cont_url)
+                    if lat is not None:
+                        return lat, lon
+                    next_url = cont_url
+            cur = next_url
+
+        # 2. Fallback: cek isi HTML ringkas dari URL terakhir (mis. meta og:url / og:image staticmap / share.google)
+        resp2 = session.get(cur, allow_redirects=True, timeout=10)
+        lat, lon = extract_latlon(resp2.url)
         if lat is not None:
             return lat, lon
-        body = resp.text[:40000]
+        body = unquote(resp2.text[:120000])
         for pat in [
-            r"@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
             r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)",
-            r"center=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)",
-            r"[?&](?:q|query)=(-?\d+\.\d+)(?:%2C|,)(-?\d+\.\d+)",
+            r"@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
+            r"center=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
+            r"[?&](?:q|query|ll)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)",
+            r"\[null,null,(-?\d+\.\d+),(-?\d+\.\d+)\]",
         ]:
             m = re.search(pat, body)
             if m:
@@ -404,7 +440,6 @@ def resolve_short_maps_url(url: str):
     except Exception:
         pass
     return None, None
-
 
 def haversine_meters_vec(lat1, lon1, lats2, lons2):
     """Hitung jarak Haversine (meter) dari 1 titik ke seluruh array titik POI Internal."""
@@ -574,27 +609,23 @@ def load_internal_poi_from_gsheet(csv_url: str, default_radius_m: float = 500.0)
         None,
     )
 
-    records = []
-    failed_names = []
-    for _, row in df_raw.iterrows():
+    # Kumpulkan baris Spreadsheet dulu, lalu resolve link pendek secara paralel (8 thread)
+    pending = []
+    for row_idx, (_, row) in enumerate(df_raw.iterrows()):
         nm = str(row.get(name_col, "")).strip()
         if not nm or nm.lower() == "nan":
             continue
 
         lat, lon = None, None
-        # 1. Baca kolom LONGLAT (desimal atau DMS)
         if coord_col:
             lat, lon = extract_latlon(row.get(coord_col))
-        # 2. Baca kolom TITIK GOOGLE MAPS (link panjang atau pendek)
+
+        raw_link = ""
         if lat is None and link_col:
             val_link = row.get(link_col)
-            lat, lon = extract_latlon(val_link)
-            if lat is None and val_link is not None and "http" in str(val_link):
-                lat, lon = resolve_short_maps_url(str(val_link).strip())
-
-        if lat is None or lon is None:
-            failed_names.append(nm)
-            continue
+            if val_link is not None and str(val_link).strip().lower() != "nan":
+                raw_link = str(val_link).strip()
+                lat, lon = extract_latlon(raw_link)
 
         kat = ""
         if cat_col and not pd.isna(row.get(cat_col)):
@@ -611,16 +642,48 @@ def load_internal_poi_from_gsheet(csv_url: str, default_radius_m: float = 500.0)
             except ValueError:
                 pass
 
-        records.append({
+        pending.append({
+            "row_idx": row_idx,
             "nama": nm,
-            "lat": float(lat),
-            "lon": float(lon),
+            "lat": lat,
+            "lon": lon,
+            "raw_link": raw_link,
             "kategori": kat,
             "radius_m": rad_m,
         })
 
+    # Resolve semua link pendek secara paralel agar cepat & tidak timeout
+    to_resolve = [p for p in pending if p["lat"] is None and p["raw_link"].startswith("http")]
+    if to_resolve:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            future_map = {ex.submit(resolve_short_maps_url, p["raw_link"]): p for p in to_resolve}
+            for fut in as_completed(future_map):
+                p = future_map[fut]
+                try:
+                    lt, ln = fut.result()
+                    if lt is not None and ln is not None:
+                        p["lat"], p["lon"] = float(lt), float(ln)
+                except Exception:
+                    pass
+
+    # Urutkan kembali sesuai urutan baris asli di Spreadsheet (BARIS PALING ATAS = PRIORITAS #1)
+    pending.sort(key=lambda x: x["row_idx"])
+    records = []
+    failed_items = []
+    for p in pending:
+        if p["lat"] is not None and p["lon"] is not None:
+            records.append({
+                "nama": p["nama"],
+                "lat": float(p["lat"]),
+                "lon": float(p["lon"]),
+                "kategori": p["kategori"],
+                "radius_m": p["radius_m"],
+            })
+        else:
+            failed_items.append({"Nama POI": p["nama"], "Link": p["raw_link"] or "(Kosong)"})
+
     df_int = pd.DataFrame(records) if records else pd.DataFrame(columns=["nama", "lat", "lon", "kategori", "radius_m"])
-    return df_int, len(df_raw), failed_names
+    return df_int, len(pending), failed_items
 
 
 # ==========================================================
@@ -1484,10 +1547,11 @@ with st.expander("⚙️ Pengaturan & Status POI Spreadsheet (Opsional)"):
         )
     if int_failed:
         st.warning(
-            f"{len(int_failed)} baris di Spreadsheet belum terbaca koordinatnya "
-            f"(misalnya link `share.google` yang belum mengarah langsung ke Maps). "
-            f"Contoh: {', '.join(int_failed[:5])}{'...' if len(int_failed) > 5 else ''}"
+            f"**{len(int_failed)} baris** di Spreadsheet belum terbaca koordinatnya "
+            f"(misalnya link `share.google` atau redirect yang tidak mengandung koordinat). "
+            f"Cukup isi kolom **`LONGLAT`** pada baris tersebut lalu klik **Refresh Data POI**."
         )
+        st.dataframe(pd.DataFrame(int_failed), use_container_width=True, hide_index=True, height=200)
 
 uploaded_file = st.file_uploader(
     "Seret & lepas file Excel GPS kamu di sini (.xlsx)",
