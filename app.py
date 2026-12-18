@@ -1110,7 +1110,7 @@ st.markdown(
             <span class="hero-dot"></span>
             {len(df_poi):,} Titik POI Indonesia Aktif
         </div>
-        <h1 class="hero-title">GPS → POI &amp; Analisa Perilaku Driver</h1>
+        <h1 class="hero-title">GPS → POI &amp; Project Behavior Driver Analysis</h1>
         <p class="hero-sub">
             Upload data GPS unit untuk mengisi <b>LONGLAT</b> otomatis dari hyperlink <b>Google Maps / StreetView</b>,
             memetakan <b>POI Indonesia terdekat</b>, sekaligus mendapatkan <b>dashboard grafik</b> &amp; <b>laporan PDF detail</b> perilaku driver.
@@ -1323,6 +1323,6 @@ else:
     )
 
 st.markdown(
-    '<div class="app-footer">Create By Ydalvia - Quality Business Analyst</div>',
+    '<div class="app-footer">Ydalvia - Quality Business Analyst - Python Project Idea</div>',
     unsafe_allow_html=True,
 )
