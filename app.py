@@ -18,7 +18,7 @@ from sklearn.neighbors import BallTree
 # KONFIGURASI HALAMAN & GOOGLE DRIVE
 # ==========================================================
 st.set_page_config(
-    page_title="GPS → POI & Driver Behavior Analysis",
+    page_title="GPS → POI & Driver Behavior Analysis - Project By Ydalvia - QBA",
     page_icon="📍",
     layout="wide",
     initial_sidebar_state="collapsed",
