@@ -1323,6 +1323,6 @@ else:
     )
 
 st.markdown(
-    '<div class="app-footer">GPS → POI &amp; Analisa Perilaku Driver • Grafik Matplotlib &amp; Laporan PDF Otomatis • Siap Pakai untuk Tim Operasional</div>',
+    '<div class="app-footer">Create By Ydalvia - Quality Business Analyst</div>',
     unsafe_allow_html=True,
 )
