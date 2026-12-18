@@ -1,9 +1,16 @@
 import io
 import os
 import re
+import tempfile
+from datetime import datetime
 import numpy as np
 import pandas as pd
 import openpyxl
+from openpyxl.styles import Font, PatternFill, Alignment
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from fpdf import FPDF
 import streamlit as st
 from sklearn.neighbors import BallTree
 
@@ -11,13 +18,12 @@ from sklearn.neighbors import BallTree
 # KONFIGURASI HALAMAN & GOOGLE DRIVE
 # ==========================================================
 st.set_page_config(
-    page_title="GPS → POI Indonesia | Operational Tool",
+    page_title="GPS → POI Indonesia | Analisa Perilaku Driver",
     page_icon="📍",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-# File ID dari Google Drive poi_indonesia_all.csv
 DRIVE_FILE_ID = st.secrets.get("DRIVE_FILE_ID", "1gvDTMiAJ4eBcoPtwxSUlXGRspQRA_55x")
 CSV_PATH = "poi_indonesia_all.csv"
 PARQUET_PATH = "poi_indonesia_all.parquet"
@@ -37,24 +43,22 @@ def inject_custom_css():
             font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
         }
 
-        /* Sembunyikan chrome default yang tidak perlu */
         #MainMenu {visibility: hidden;}
         footer {visibility: hidden;}
         header {background: transparent !important;}
 
         .block-container {
-            padding-top: 2rem !important;
+            padding-top: 1.8rem !important;
             padding-bottom: 3rem !important;
-            max-width: 1180px !important;
+            max-width: 1220px !important;
         }
 
-        /* Hero Banner */
         .hero-card {
             background: linear-gradient(135deg, rgba(15, 23, 42, 0.96) 0%, rgba(30, 41, 59, 0.92) 55%, rgba(17, 24, 39, 0.98) 100%);
             border: 1px solid rgba(56, 189, 248, 0.25);
             border-radius: 20px;
-            padding: 2rem 2.2rem;
-            margin-bottom: 1.5rem;
+            padding: 1.9rem 2.2rem;
+            margin-bottom: 1.4rem;
             box-shadow: 0 20px 50px -20px rgba(14, 165, 233, 0.22);
             position: relative;
             overflow: hidden;
@@ -81,7 +85,7 @@ def inject_custom_css():
             font-size: 0.78rem;
             font-weight: 600;
             letter-spacing: 0.02em;
-            margin-bottom: 0.9rem;
+            margin-bottom: 0.85rem;
         }
         .hero-dot {
             width: 8px;
@@ -92,26 +96,26 @@ def inject_custom_css():
             display: inline-block;
         }
         .hero-title {
-            font-size: 2.15rem;
+            font-size: 2.1rem;
             font-weight: 800;
             line-height: 1.2;
-            margin: 0 0 0.45rem 0;
+            margin: 0 0 0.4rem 0;
             background: linear-gradient(90deg, #f8fafc 0%, #bae6fd 60%, #a5b4fc 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
         }
         .hero-sub {
             color: #cbd5e1;
-            font-size: 0.98rem;
+            font-size: 0.96rem;
             line-height: 1.55;
             margin: 0;
-            max-width: 720px;
+            max-width: 780px;
         }
         .hero-steps {
             display: flex;
             flex-wrap: wrap;
             gap: 10px;
-            margin-top: 1.2rem;
+            margin-top: 1.1rem;
         }
         .step-pill {
             background: rgba(255, 255, 255, 0.05);
@@ -122,16 +126,13 @@ def inject_custom_css():
             padding: 5px 12px;
             border-radius: 10px;
         }
-        .step-pill b {
-            color: #38bdf8;
-        }
+        .step-pill b { color: #38bdf8; }
 
-        /* Upload Area Styling */
         [data-testid="stFileUploaderDropzone"] {
             border: 2px dashed rgba(56, 189, 248, 0.45) !important;
             border-radius: 16px !important;
             background: rgba(15, 23, 42, 0.45) !important;
-            padding: 1.4rem 1.2rem !important;
+            padding: 1.35rem 1.2rem !important;
             transition: all 0.2s ease !important;
         }
         [data-testid="stFileUploaderDropzone"]:hover {
@@ -139,64 +140,79 @@ def inject_custom_css():
             background: rgba(30, 41, 59, 0.6) !important;
         }
 
-        /* KPI Cards */
         .kpi-grid {
             display: grid;
             grid-template-columns: repeat(4, 1fr);
             gap: 14px;
-            margin: 1.1rem 0 1.3rem 0;
+            margin: 1rem 0 1.2rem 0;
         }
         @media (max-width: 768px) {
-            .kpi-grid {
-                grid-template-columns: repeat(2, 1fr);
-            }
+            .kpi-grid { grid-template-columns: repeat(2, 1fr); }
         }
         .kpi-card {
             background: rgba(15, 23, 42, 0.78);
             border: 1px solid rgba(148, 163, 184, 0.18);
             border-radius: 16px;
-            padding: 1.1rem 1.25rem;
-            position: relative;
-            overflow: hidden;
+            padding: 1.05rem 1.2rem;
         }
         .kpi-card.blue   { border-top: 3px solid #38bdf8; }
         .kpi-card.violet { border-top: 3px solid #818cf8; }
         .kpi-card.green  { border-top: 3px solid #10b981; }
-        .kpi-card.amber  { border-top: 3px solid #f59e0b; }
+        .kpi-card.rose   { border-top: 3px solid #f43f5e; }
 
         .kpi-label {
             color: #94a3b8;
-            font-size: 0.78rem;
+            font-size: 0.76rem;
             font-weight: 600;
             text-transform: uppercase;
             letter-spacing: 0.04em;
-            margin-bottom: 0.35rem;
+            margin-bottom: 0.3rem;
         }
         .kpi-value {
             color: #f8fafc;
-            font-size: 1.95rem;
+            font-size: 1.85rem;
             font-weight: 800;
-            line-height: 1.1;
-            margin-bottom: 0.25rem;
+            line-height: 1.15;
+            margin-bottom: 0.2rem;
         }
         .kpi-note {
             color: #cbd5e1;
-            font-size: 0.78rem;
+            font-size: 0.77rem;
         }
 
-        /* Match Progress Bar */
+        .insight-box {
+            background: linear-gradient(135deg, rgba(30, 41, 59, 0.85) 0%, rgba(15, 23, 42, 0.92) 100%);
+            border: 1px solid rgba(99, 102, 241, 0.35);
+            border-left: 4px solid #6366f1;
+            border-radius: 14px;
+            padding: 1.1rem 1.3rem;
+            margin-bottom: 1.2rem;
+            color: #e2e8f0;
+            font-size: 0.9rem;
+            line-height: 1.65;
+        }
+        .insight-box b { color: #f8fafc; }
+        .insight-title {
+            font-size: 0.82rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #a5b4fc;
+            margin-bottom: 0.45rem;
+        }
+
         .match-wrap {
             background: rgba(15, 23, 42, 0.72);
             border: 1px solid rgba(148, 163, 184, 0.18);
             border-radius: 14px;
-            padding: 0.85rem 1.15rem;
-            margin-bottom: 1.2rem;
+            padding: 0.8rem 1.1rem;
+            margin-bottom: 1.15rem;
         }
         .match-head {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            font-size: 0.85rem;
+            font-size: 0.84rem;
             color: #e2e8f0;
             margin-bottom: 0.45rem;
         }
@@ -213,25 +229,27 @@ def inject_custom_css():
             border-radius: 999px;
         }
 
-        /* Primary Download Button */
-        div[data-testid="stDownloadButton"] > button {
+        div[data-testid="stDownloadButton"] > button[kind="primary"] {
             background: linear-gradient(90deg, #0ea5e9 0%, #6366f1 100%) !important;
             color: #ffffff !important;
             border: none !important;
             border-radius: 14px !important;
-            padding: 0.85rem 1.4rem !important;
-            font-size: 1rem !important;
+            padding: 0.82rem 1.3rem !important;
+            font-size: 0.96rem !important;
             font-weight: 700 !important;
-            letter-spacing: 0.01em !important;
             box-shadow: 0 12px 28px -10px rgba(99, 102, 241, 0.55) !important;
-            transition: transform 0.15s ease, box-shadow 0.15s ease !important;
         }
-        div[data-testid="stDownloadButton"] > button:hover {
-            transform: translateY(-1px) !important;
-            box-shadow: 0 16px 32px -10px rgba(14, 165, 233, 0.65) !important;
+        div[data-testid="stDownloadButton"] > button[kind="secondary"] {
+            background: linear-gradient(90deg, #e11d48 0%, #f97316 100%) !important;
+            color: #ffffff !important;
+            border: none !important;
+            border-radius: 14px !important;
+            padding: 0.82rem 1.3rem !important;
+            font-size: 0.96rem !important;
+            font-weight: 700 !important;
+            box-shadow: 0 12px 28px -10px rgba(225, 29, 72, 0.45) !important;
         }
 
-        /* Footer */
         .app-footer {
             text-align: center;
             color: #64748b;
@@ -250,29 +268,29 @@ inject_custom_css()
 
 
 # ==========================================================
-# HELPER: DETEKSI KOLOM & EKSTRAK KOORDINAT
+# HELPER: TEKS AMAN LATIN-1 UNTUK PDF, KOORDINAT, DURASI
 # ==========================================================
+def safe_pdf_text(text, max_len=None):
+    if text is None or (isinstance(text, float) and np.isnan(text)):
+        s = "-"
+    else:
+        s = str(text)
+    s = s.replace("\u2013", "-").replace("\u2014", "-").replace("\u2192", "->")
+    s = s.encode("latin-1", "replace").decode("latin-1")
+    if max_len and len(s) > max_len:
+        s = s[: max_len - 3] + "..."
+    return s
+
+
 def detect_poi_columns(columns):
     cols_lower = {str(c).strip().lower(): c for c in columns}
-    lat_col = next(
-        (cols_lower[k] for k in cols_lower if k in ["lat", "latitude", "y", "lintang"]),
-        None,
-    )
-    lon_col = next(
-        (cols_lower[k] for k in cols_lower if k in ["lon", "lng", "long", "longitude", "x", "bujur"]),
-        None,
-    )
-    name_col = next(
-        (cols_lower[k] for k in cols_lower if any(w in k for w in ["name", "nama", "poi", "label", "title"])),
-        None,
-    )
+    lat_col = next((cols_lower[k] for k in cols_lower if k in ["lat", "latitude", "y", "lintang"]), None)
+    lon_col = next((cols_lower[k] for k in cols_lower if k in ["lon", "lng", "long", "longitude", "x", "bujur"]), None)
+    name_col = next((cols_lower[k] for k in cols_lower if any(w in k for w in ["name", "nama", "poi", "label", "title"])), None)
     if not lat_col:
         lat_col = next((c for c in columns if "lat" in str(c).lower()), None)
     if not lon_col:
-        lon_col = next(
-            (c for c in columns if any(w in str(c).lower() for w in ["lon", "lng", "long"])),
-            None,
-        )
+        lon_col = next((c for c in columns if any(w in str(c).lower() for w in ["lon", "lng", "long"])), None)
     if not name_col:
         name_col = next(
             (c for c in columns if any(w in str(c).lower() for w in ["amenity", "shop", "place", "alamat", "desc"])),
@@ -310,6 +328,66 @@ def extract_latlon(val):
             if -12.0 <= lat <= 8.0 and 94.0 <= lon <= 142.0:
                 return lat, lon
     return None, None
+
+
+def parse_duration_minutes(val):
+    if val is None:
+        return np.nan
+    if isinstance(val, (int, float)):
+        return float(val) if not np.isnan(val) else np.nan
+    s = str(val).strip().lower()
+    if not s or s == "nan":
+        return np.nan
+
+    if re.search(r"[dhjms]", s):
+        total_sec = 0.0
+        matched = False
+        for unit, mult in [("d", 86400), ("h", 3600), ("j", 3600), ("m", 60), ("s", 1)]:
+            m = re.search(rf"(\d+(?:\.\d+)?)\s*{unit}", s)
+            if m:
+                total_sec += float(m.group(1)) * mult
+                matched = True
+        if matched:
+            return round(total_sec / 60.0, 2)
+
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            nums = [float(p) for p in parts]
+            if len(nums) == 3:
+                return round(nums[0] * 60 + nums[1] + nums[2] / 60.0, 2)
+            if len(nums) == 2:
+                return round(nums[0] + nums[1] / 60.0, 2)
+        except ValueError:
+            pass
+
+    try:
+        return float(s.replace(",", "."))
+    except ValueError:
+        return np.nan
+
+
+def classify_risk(minutes):
+    if pd.isna(minutes):
+        return "Tidak Diketahui"
+    if minutes >= 30:
+        return "Tinggi (>30 mnt)"
+    if minutes >= 20:
+        return "Sedang (20-30 mnt)"
+    return "Ringan (<20 mnt)"
+
+
+def get_shift_label(hour):
+    if pd.isna(hour):
+        return "Tidak Diketahui"
+    h = int(hour)
+    if 0 <= h < 6:
+        return "Dini Hari (00-06)"
+    if 6 <= h < 12:
+        return "Pagi (06-12)"
+    if 12 <= h < 18:
+        return "Siang/Sore (12-18)"
+    return "Malam (18-24)"
 
 
 # ==========================================================
@@ -364,14 +442,522 @@ def load_poi_index(file_id: str):
 
     poi_rad = np.radians(df_poi[[lat_col, lon_col]].to_numpy(dtype=np.float64))
     tree = BallTree(poi_rad, metric="haversine")
-
     return df_poi, tree, lat_col, lon_col, name_col, extra_cols
 
 
 # ==========================================================
-# PROSES FILE EXCEL GPS YANG DI-UPLOAD
+# ANALISA PERILAKU DRIVER
 # ==========================================================
-def process_excel(file_bytes: bytes, df_poi, tree, name_col, extra_cols, max_radius_m: float):
+def build_behavior_analytics(df: pd.DataFrame):
+    cols_map = {str(c).strip().lower(): c for c in df.columns}
+    area_col = cols_map.get("area")
+    alert_col = cols_map.get("alert")
+    dur_col = cols_map.get("duration") or cols_map.get("durasi")
+    time_col = cols_map.get("device time") or cols_map.get("waktu") or cols_map.get("time") or cols_map.get("tanggal")
+    poi_col = cols_map.get("poi terdekat")
+
+    work = df.copy()
+    if dur_col:
+        work["_dur_min"] = work[dur_col].apply(parse_duration_minutes)
+    elif "Durasi (Menit)" in work.columns:
+        work["_dur_min"] = pd.to_numeric(work["Durasi (Menit)"], errors="coerce")
+    else:
+        work["_dur_min"] = np.nan
+
+    work["_risiko"] = work["_dur_min"].apply(classify_risk)
+
+    if time_col:
+        dt = pd.to_datetime(work[time_col], errors="coerce")
+        work["_hour"] = dt.dt.hour
+        work["_shift"] = work["_hour"].apply(get_shift_label)
+    else:
+        work["_hour"] = np.nan
+        work["_shift"] = "Tidak Diketahui"
+
+    total_events = len(work)
+    valid_dur = work["_dur_min"].dropna()
+    total_min = float(valid_dur.sum()) if not valid_dur.empty else 0.0
+    avg_min = float(valid_dur.mean()) if not valid_dur.empty else 0.0
+    max_min = float(valid_dur.max()) if not valid_dur.empty else 0.0
+    high_risk_count = int((work["_risiko"] == "Tinggi (>30 mnt)").sum())
+
+    if area_col:
+        by_area = (
+            work.groupby(area_col, dropna=False)
+            .agg(
+                Jumlah_Kejadian=("_risiko", "count"),
+                Total_Menit=("_dur_min", "sum"),
+                Rata_Rata_Menit=("_dur_min", "mean"),
+                Risiko_Tinggi=("_risiko", lambda s: (s == "Tinggi (>30 mnt)").sum()),
+            )
+            .reset_index()
+            .rename(columns={area_col: "Area"})
+            .sort_values(["Total_Menit", "Jumlah_Kejadian"], ascending=False)
+        )
+        by_area["Area"] = by_area["Area"].fillna("(Kosong)").astype(str)
+        by_area["Total_Menit"] = by_area["Total_Menit"].round(1)
+        by_area["Rata_Rata_Menit"] = by_area["Rata_Rata_Menit"].round(1)
+    else:
+        by_area = pd.DataFrame()
+
+    if alert_col:
+        by_alert = (
+            work.groupby(alert_col, dropna=False)
+            .agg(Jumlah_Kejadian=("_risiko", "count"), Total_Menit=("_dur_min", "sum"))
+            .reset_index()
+            .rename(columns={alert_col: "Jenis Alert"})
+            .sort_values("Jumlah_Kejadian", ascending=False)
+        )
+        by_alert["Jenis Alert"] = by_alert["Jenis Alert"].fillna("(Kosong)").astype(str)
+        by_alert["Total_Menit"] = by_alert["Total_Menit"].round(1)
+    else:
+        by_alert = pd.DataFrame()
+
+    if poi_col:
+        poi_valid = work[
+            work[poi_col].notna()
+            & (work[poi_col].astype(str).str.strip() != "")
+            & (work[poi_col].astype(str) != "Di luar radius")
+        ]
+        by_poi = (
+            poi_valid.groupby(poi_col)
+            .agg(
+                Jumlah_Kejadian=("_risiko", "count"),
+                Total_Menit=("_dur_min", "sum"),
+                Rata_Rata_Menit=("_dur_min", "mean"),
+            )
+            .reset_index()
+            .rename(columns={poi_col: "POI Terdekat"})
+            .sort_values(["Total_Menit", "Jumlah_Kejadian"], ascending=False)
+            .head(10)
+        )
+        by_poi["Total_Menit"] = by_poi["Total_Menit"].round(1)
+        by_poi["Rata_Rata_Menit"] = by_poi["Rata_Rata_Menit"].round(1)
+    else:
+        by_poi = pd.DataFrame()
+
+    hour_valid = work["_hour"].dropna()
+    if not hour_valid.empty:
+        by_hour = (
+            work.dropna(subset=["_hour"])
+            .groupby("_hour")
+            .size()
+            .reindex(range(24), fill_value=0)
+            .reset_index()
+        )
+        by_hour.columns = ["Jam", "Jumlah Kejadian"]
+        by_hour["Label Jam"] = by_hour["Jam"].apply(lambda h: f"{int(h):02d}:00")
+        peak_row = by_hour.loc[by_hour["Jumlah Kejadian"].idxmax()]
+        peak_hour = f"{int(peak_row['Jam']):02d}:00-{int(peak_row['Jam']):02d}:59 ({int(peak_row['Jumlah Kejadian'])} kejadian)"
+
+        by_shift = (
+            work.groupby("_shift")
+            .agg(Jumlah_Kejadian=("_risiko", "count"), Total_Menit=("_dur_min", "sum"))
+            .reset_index()
+            .rename(columns={"_shift": "Waktu / Shift"})
+            .sort_values("Jumlah_Kejadian", ascending=False)
+        )
+        by_shift["Total_Menit"] = by_shift["Total_Menit"].round(1)
+    else:
+        by_hour = pd.DataFrame()
+        by_shift = pd.DataFrame()
+        peak_hour = "-"
+
+    risk_order = ["Tinggi (>30 mnt)", "Sedang (20-30 mnt)", "Ringan (<20 mnt)", "Tidak Diketahui"]
+    by_risk = (
+        work.groupby("_risiko")
+        .agg(Jumlah_Kejadian=("_risiko", "count"), Total_Menit=("_dur_min", "sum"))
+        .reindex(risk_order)
+        .dropna(how="all")
+        .fillna(0)
+        .reset_index()
+        .rename(columns={"_risiko": "Tingkat Risiko"})
+    )
+    by_risk["Jumlah_Kejadian"] = by_risk["Jumlah_Kejadian"].astype(int)
+    by_risk["Total_Menit"] = by_risk["Total_Menit"].round(1)
+
+    return {
+        "total_events": total_events,
+        "total_min": round(total_min, 1),
+        "avg_min": round(avg_min, 1),
+        "max_min": round(max_min, 1),
+        "high_risk_count": high_risk_count,
+        "peak_hour": peak_hour,
+        "by_area": by_area,
+        "by_alert": by_alert,
+        "by_poi": by_poi,
+        "by_hour": by_hour,
+        "by_shift": by_shift,
+        "by_risk": by_risk,
+        "col_area": area_col,
+        "col_alert": alert_col,
+        "col_time": time_col,
+        "col_poi": poi_col,
+    }
+
+
+# ==========================================================
+# GENERATOR GRAFIK MATPLOTLIB (DARK UNTUK WEB, LIGHT UNTUK PDF)
+# ==========================================================
+def build_charts(an, dark=True):
+    bg = "#0f172a" if dark else "#ffffff"
+    fg = "#e2e8f0" if dark else "#0f172a"
+    sub_fg = "#94a3b8" if dark else "#475569"
+    grid_c = "#1e293b" if dark else "#e2e8f0"
+
+    figs = {}
+
+    # 1. Total Durasi per Area (Horizontal Bar)
+    if not an["by_area"].empty:
+        fig, ax = plt.subplots(figsize=(6.4, 3.6), dpi=160)
+        fig.patch.set_facecolor(bg)
+        ax.set_facecolor(bg)
+        d = an["by_area"].head(8).sort_values("Total_Menit", ascending=True)
+        labels = [safe_pdf_text(x, 26) for x in d["Area"]]
+        bars = ax.barh(labels, d["Total_Menit"], color="#0ea5e9", height=0.58)
+        for b, cnt in zip(bars, d["Jumlah_Kejadian"]):
+            ax.text(
+                b.get_width() + max(d["Total_Menit"].max() * 0.015, 0.5),
+                b.get_y() + b.get_height() / 2,
+                f"{b.get_width():.0f} mnt ({cnt})",
+                va="center",
+                color=fg,
+                fontsize=7.8,
+                fontweight="bold",
+            )
+        ax.set_title("Total Durasi Alert per Area (Menit)", color=fg, fontsize=10.5, fontweight="bold", pad=10)
+        ax.set_xlim(0, d["Total_Menit"].max() * 1.32 + 1)
+        ax.tick_params(colors=fg, labelsize=8)
+        ax.xaxis.grid(True, linestyle="--", alpha=0.5, color=grid_c)
+        ax.set_axisbelow(True)
+        for spine in ["top", "right"]:
+            ax.spines[spine].set_visible(False)
+        ax.spines["left"].set_color(grid_c)
+        ax.spines["bottom"].set_color(grid_c)
+        plt.tight_layout()
+        figs["area"] = fig
+
+    # 2. Distribusi Tingkat Risiko Durasi (Donut Chart)
+    if not an["by_risk"].empty:
+        d = an["by_risk"][an["by_risk"]["Jumlah_Kejadian"] > 0]
+        if not d.empty:
+            color_map = {
+                "Tinggi (>30 mnt)": "#f43f5e",
+                "Sedang (20-30 mnt)": "#f59e0b",
+                "Ringan (<20 mnt)": "#10b981",
+                "Tidak Diketahui": "#64748b",
+            }
+            colors = [color_map.get(r, "#38bdf8") for r in d["Tingkat Risiko"]]
+            fig, ax = plt.subplots(figsize=(5.4, 3.6), dpi=160)
+            fig.patch.set_facecolor(bg)
+            ax.set_facecolor(bg)
+            wedges, texts, autotexts = ax.pie(
+                d["Jumlah_Kejadian"],
+                colors=colors,
+                autopct=lambda p: f"{p:.0f}%" if p >= 5 else "",
+                startangle=140,
+                wedgeprops=dict(width=0.45, edgecolor=bg, linewidth=2),
+                textprops=dict(color="#ffffff", fontsize=8.5, fontweight="bold"),
+            )
+            ax.text(0, 0, f"{an['total_events']}\nKejadian", ha="center", va="center", color=fg, fontsize=10, fontweight="bold")
+            ax.legend(
+                wedges,
+                [f"{r} ({c})" for r, c in zip(d["Tingkat Risiko"], d["Jumlah_Kejadian"])],
+                loc="lower center",
+                bbox_to_anchor=(0.5, -0.14),
+                ncol=2,
+                frameon=False,
+                fontsize=7.8,
+                labelcolor=fg,
+            )
+            ax.set_title("Proporsi Tingkat Risiko Durasi", color=fg, fontsize=10.5, fontweight="bold", pad=8)
+            plt.tight_layout()
+            figs["risk"] = fig
+
+    # 3. Jam Rawan Kejadian 00-23 (Vertical Bar)
+    if not an["by_hour"].empty:
+        fig, ax = plt.subplots(figsize=(6.4, 3.3), dpi=160)
+        fig.patch.set_facecolor(bg)
+        ax.set_facecolor(bg)
+        d = an["by_hour"]
+        max_val = d["Jumlah Kejadian"].max()
+        bar_colors = ["#f43f5e" if v == max_val and v > 0 else "#6366f1" for v in d["Jumlah Kejadian"]]
+        ax.bar(d["Jam"], d["Jumlah Kejadian"], color=bar_colors, width=0.72)
+        ax.set_xticks(range(0, 24, 2))
+        ax.set_xticklabels([f"{h:02d}" for h in range(0, 24, 2)], fontsize=8, color=fg)
+        ax.set_title("Distribusi Jam Rawan Kejadian (00:00 - 23:00)", color=fg, fontsize=10.5, fontweight="bold", pad=10)
+        ax.set_ylabel("Jumlah Kejadian", color=sub_fg, fontsize=8)
+        ax.tick_params(axis="y", colors=fg, labelsize=8)
+        ax.yaxis.grid(True, linestyle="--", alpha=0.5, color=grid_c)
+        ax.set_axisbelow(True)
+        for spine in ["top", "right"]:
+            ax.spines[spine].set_visible(False)
+        ax.spines["left"].set_color(grid_c)
+        ax.spines["bottom"].set_color(grid_c)
+        plt.tight_layout()
+        figs["hour"] = fig
+
+    # 4. Top 10 POI Hotspot (Horizontal Bar)
+    if not an["by_poi"].empty:
+        fig, ax = plt.subplots(figsize=(6.4, 3.6), dpi=160)
+        fig.patch.set_facecolor(bg)
+        ax.set_facecolor(bg)
+        d = an["by_poi"].head(10).sort_values("Total_Menit", ascending=True)
+        labels = [safe_pdf_text(x, 30) for x in d["POI Terdekat"]]
+        bars = ax.barh(labels, d["Total_Menit"], color="#14b8a6", height=0.6)
+        for b, cnt in zip(bars, d["Jumlah_Kejadian"]):
+            ax.text(
+                b.get_width() + max(d["Total_Menit"].max() * 0.015, 0.5),
+                b.get_y() + b.get_height() / 2,
+                f"{b.get_width():.0f} mnt ({cnt}x)",
+                va="center",
+                color=fg,
+                fontsize=7.5,
+                fontweight="bold",
+            )
+        ax.set_title("Top POI Hotspot (Total Menit Tertinggi)", color=fg, fontsize=10.5, fontweight="bold", pad=10)
+        ax.set_xlim(0, d["Total_Menit"].max() * 1.32 + 1)
+        ax.tick_params(colors=fg, labelsize=7.5)
+        ax.xaxis.grid(True, linestyle="--", alpha=0.5, color=grid_c)
+        ax.set_axisbelow(True)
+        for spine in ["top", "right"]:
+            ax.spines[spine].set_visible(False)
+        ax.spines["left"].set_color(grid_c)
+        ax.spines["bottom"].set_color(grid_c)
+        plt.tight_layout()
+        figs["poi"] = fig
+
+    return figs
+
+
+# ==========================================================
+# GENERATOR LAPORAN PDF DETAIL (FPDF2 + EMBEDDED CHARTS)
+# ==========================================================
+class ReportPDF(FPDF):
+    def header(self):
+        if self.page_no() > 1:
+            self.set_font("Helvetica", "I", 8)
+            self.set_text_color(100, 116, 139)
+            self.cell(0, 6, "Laporan Analisa Perilaku Driver & Pemetaan POI Indonesia", align="L")
+            self.cell(0, 6, f"Halaman {self.page_no()}", align="R", new_x="LMARGIN", new_y="NEXT")
+            self.set_draw_color(226, 232, 240)
+            self.line(12, 16, 198, 16)
+            self.ln(4)
+
+    def footer(self):
+        self.set_y(-12)
+        self.set_font("Helvetica", "", 7.5)
+        self.set_text_color(148, 163, 184)
+        self.cell(0, 6, "Dibuat otomatis oleh Aplikasi GPS -> POI & Analisa Perilaku Driver", align="C")
+
+
+def generate_pdf_report(source_filename, df_detail, stats, an):
+    pdf = ReportPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.set_margins(12, 12, 12)
+    pdf.add_page()
+
+    # Header Banner Halaman 1
+    pdf.set_fill_color(15, 23, 42)
+    pdf.rect(0, 0, 210, 34, style="F")
+    pdf.set_xy(12, 8)
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.set_text_color(255, 255, 255)
+    pdf.cell(0, 8, "LAPORAN ANALISA PERILAKU DRIVER", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_x(12)
+    pdf.set_font("Helvetica", "", 9.5)
+    pdf.set_text_color(186, 230, 253)
+    now_str = datetime.now().strftime("%d %B %Y %H:%M")
+    pdf.cell(0, 6, safe_pdf_text(f"Pemetaan GPS ke POI Indonesia  |  File Sumber: {source_filename}  |  Dicetak: {now_str}"))
+    pdf.set_y(40)
+
+    # KPI Summary Boxes (4 kolom)
+    kpis = [
+        ("TOTAL KEJADIAN", f"{stats['total']:,}", f"{stats['filled_from_link']} dari link GPS", (14, 165, 233)),
+        ("TOTAL DURASI", f"{an['total_min']:,.0f} mnt", f"({an['total_min']/60:.1f} jam) | Rata2 {an['avg_min']:.1f} mnt", (99, 102, 241)),
+        ("RISIKO TINGGI", f"{an['high_risk_count']:,} data", f"Durasi terlama: {an['max_min']:.0f} mnt", (225, 29, 72)),
+        ("COCOK POI", f"{stats['matched']:,} / {stats['total']:,}", f"{(stats['matched']/stats['total']*100 if stats['total'] else 0):.1f}% terpetakan", (16, 185, 129)),
+    ]
+    box_w = 44
+    gap = 3.3
+    y_kpi = pdf.get_y()
+    for i, (lbl, val, note, rgb) in enumerate(kpis):
+        x = 12 + i * (box_w + gap)
+        pdf.set_fill_color(248, 250, 252)
+        pdf.set_draw_color(226, 232, 240)
+        pdf.rect(x, y_kpi, box_w, 22, style="DF")
+        pdf.set_fill_color(*rgb)
+        pdf.rect(x, y_kpi, box_w, 2, style="F")
+        pdf.set_xy(x + 2, y_kpi + 4)
+        pdf.set_font("Helvetica", "B", 6.8)
+        pdf.set_text_color(100, 116, 139)
+        pdf.cell(box_w - 4, 4, lbl)
+        pdf.set_xy(x + 2, y_kpi + 9)
+        pdf.set_font("Helvetica", "B", 12)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(box_w - 4, 6, safe_pdf_text(val))
+        pdf.set_xy(x + 2, y_kpi + 16)
+        pdf.set_font("Helvetica", "", 6.5)
+        pdf.set_text_color(71, 85, 105)
+        pdf.cell(box_w - 4, 4, safe_pdf_text(note))
+    pdf.set_y(y_kpi + 28)
+
+    # Ringkasan Eksekutif & Rekomendasi
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_text_color(15, 23, 42)
+    pdf.cell(0, 7, "1. Ringkasan Eksekutif & Rekomendasi Evaluasi", new_x="LMARGIN", new_y="NEXT")
+
+    top_area_s = "-"
+    if not an["by_area"].empty:
+        r0 = an["by_area"].iloc[0]
+        top_area_s = f"{r0['Area']} ({int(r0['Jumlah_Kejadian'])} kejadian, total {r0['Total_Menit']} menit)"
+    top_poi_s = "-"
+    if not an["by_poi"].empty:
+        p0 = an["by_poi"].iloc[0]
+        top_poi_s = f"{p0['POI Terdekat']} ({int(p0['Jumlah_Kejadian'])} kejadian, {p0['Total_Menit']} menit)"
+
+    findings = [
+        f"- Area prioritas evaluasi: {top_area_s}.",
+        f"- Jam paling rawan terjadi alert: {an['peak_hour']}.",
+        f"- Titik POI hotspot utama: {top_poi_s}.",
+        f"- Kejadian risiko tinggi (>30 menit): {an['high_risk_count']} kejadian. Disarankan verifikasi langsung ke driver dan tim operasional lapangan untuk memastikan apakah disebabkan antrean muat/bongkar, macet, atau idle mesin berlebih.",
+        f"- Kualitas pemetaan koordinat: {stats['filled_from_link']} baris LONGLAT kosong berhasil dipulihkan otomatis dari hyperlink Google Maps/StreetView.",
+    ]
+    pdf.set_font("Helvetica", "", 8.8)
+    pdf.set_text_color(51, 65, 85)
+    for line in findings:
+        pdf.multi_cell(0, 4.8, safe_pdf_text(line), new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(3)
+
+    # Generate light-mode charts & embed inside temp files
+    light_figs = build_charts(an, dark=False)
+    tmp_paths = []
+    try:
+        for key, fig in light_figs.items():
+            tf = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+            fig.savefig(tf.name, format="png", dpi=170, facecolor="#ffffff", bbox_inches="tight")
+            plt.close(fig)
+            tmp_paths.append((key, tf.name))
+        path_map = dict(tmp_paths)
+
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(0, 7, "2. Visualisasi Grafik Perilaku Driver", new_x="LMARGIN", new_y="NEXT")
+
+        y_img1 = pdf.get_y()
+        if "area" in path_map:
+            pdf.image(path_map["area"], x=12, y=y_img1, w=93)
+        if "risk" in path_map:
+            pdf.image(path_map["risk"], x=107, y=y_img1, w=88)
+        pdf.set_y(y_img1 + 60)
+
+        y_img2 = pdf.get_y()
+        if y_img2 > 220:
+            pdf.add_page()
+            y_img2 = pdf.get_y()
+        if "hour" in path_map:
+            pdf.image(path_map["hour"], x=12, y=y_img2, w=93)
+        if "poi" in path_map:
+            pdf.image(path_map["poi"], x=107, y=y_img2, w=90)
+        pdf.set_y(y_img2 + 58)
+    finally:
+        for _, p in tmp_paths:
+            if os.path.exists(p):
+                os.remove(p)
+
+    # Helper tabel PDF
+    def pdf_table(title, df_tbl, col_widths):
+        if df_tbl.empty:
+            return
+        if pdf.get_y() > 245:
+            pdf.add_page()
+        pdf.ln(2)
+        pdf.set_font("Helvetica", "B", 10.5)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(0, 6.5, safe_pdf_text(title), new_x="LMARGIN", new_y="NEXT")
+
+        pdf.set_fill_color(30, 41, 59)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 7.8)
+        for cname, w in zip(df_tbl.columns, col_widths):
+            pdf.cell(w, 6, safe_pdf_text(cname, 30), border=0, fill=True)
+        pdf.ln()
+
+        pdf.set_font("Helvetica", "", 7.6)
+        pdf.set_text_color(30, 41, 59)
+        for idx, (_, row) in enumerate(df_tbl.iterrows()):
+            if pdf.get_y() > 272:
+                pdf.add_page()
+                pdf.set_fill_color(30, 41, 59)
+                pdf.set_text_color(255, 255, 255)
+                pdf.set_font("Helvetica", "B", 7.8)
+                for cname, w in zip(df_tbl.columns, col_widths):
+                    pdf.cell(w, 6, safe_pdf_text(cname, 30), border=0, fill=True)
+                pdf.ln()
+                pdf.set_font("Helvetica", "", 7.6)
+                pdf.set_text_color(30, 41, 59)
+
+            fill = idx % 2 == 1
+            if fill:
+                pdf.set_fill_color(241, 245, 249)
+            for val, w in zip(row.tolist(), col_widths):
+                max_ch = max(6, int(w * 0.56))
+                pdf.cell(w, 5.5, safe_pdf_text(val, max_ch), border=0, fill=fill)
+            pdf.ln()
+
+    pdf.add_page()
+    pdf_table("3. Rekapitulasi per Area", an["by_area"], [76, 26, 28, 30, 26])
+    pdf_table("4. Top 10 POI Hotspot (Lokasi Paling Sering Alert)", an["by_poi"], [96, 30, 30, 30])
+    pdf_table("5. Distribusi Tingkat Risiko Durasi", an["by_risk"], [76, 55, 55])
+    pdf_table("6. Sebaran Kejadian per Waktu / Shift", an["by_shift"], [76, 55, 55])
+
+    # Lampiran Detail Kejadian (hingga 200 baris pertama agar PDF tetap cepat & ringan)
+    area_c = an["col_area"]
+    alert_c = an["col_alert"]
+    time_c = an["col_time"]
+    poi_c = an["col_poi"]
+    det_rows = []
+    for i, (_, row) in enumerate(df_detail.head(200).iterrows(), start=1):
+        det_rows.append({
+            "No": i,
+            "Area": row.get(area_c, "-") if area_c else "-",
+            "Waktu": str(row.get(time_c, "-"))[:16] if time_c else "-",
+            "Dur(m)": row.get("Durasi (Menit)", "-"),
+            "Risiko": str(row.get("Tingkat Risiko", "-")).replace(" (>30 mnt)", "").replace(" (20-30 mnt)", "").replace(" (<20 mnt)", ""),
+            "POI Terdekat": row.get(poi_c, "-") if poi_c else "-",
+            "Jarak(m)": row.get("Jarak (meter)", "-"),
+        })
+    det_df = pd.DataFrame(det_rows)
+    title_det = f"7. Lampiran Detail Kejadian ({len(det_df)} dari {len(df_detail)} baris)"
+    pdf_table(title_det, det_df, [9, 44, 27, 13, 18, 59, 16])
+
+    return bytes(pdf.output())
+
+
+# ==========================================================
+# HELPER EXCEL
+# ==========================================================
+def write_table_to_ws(ws, start_row, title, df_tbl):
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF", size=10)
+    title_font = Font(bold=True, color="0F172A", size=11)
+
+    ws.cell(start_row, 1, title).font = title_font
+    r = start_row + 1
+    for c_idx, col_name in enumerate(df_tbl.columns, start=1):
+        cell = ws.cell(r, c_idx, col_name)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="left", vertical="center")
+    r += 1
+    for _, row in df_tbl.iterrows():
+        for c_idx, val in enumerate(row.tolist(), start=1):
+            ws.cell(r, c_idx, val)
+        r += 1
+    return r + 2
+
+
+def process_excel(file_bytes: bytes, file_name: str, df_poi, tree, name_col, extra_cols, max_radius_m: float):
     wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=False)
     ws = wb.active
 
@@ -384,6 +970,7 @@ def process_excel(file_bytes: bytes, df_poi, tree, name_col, extra_cols, max_rad
     longlat_col = headers.get("longlat") or headers.get("latlong") or headers.get("koordinat")
     gmap_col = headers.get("google maps") or headers.get("gmap") or headers.get("google map")
     sv_col = headers.get("streetview") or headers.get("street view")
+    dur_col = headers.get("duration") or headers.get("durasi")
 
     if not longlat_col:
         longlat_col = ws.max_column + 1
@@ -392,8 +979,10 @@ def process_excel(file_bytes: bytes, df_poi, tree, name_col, extra_cols, max_rad
     start_col = ws.max_column + 1
     ws.cell(1, start_col).value = "POI Terdekat"
     ws.cell(1, start_col + 1).value = "Jarak (meter)"
+    ws.cell(1, start_col + 2).value = "Durasi (Menit)"
+    ws.cell(1, start_col + 3).value = "Tingkat Risiko"
     for i, ec in enumerate(extra_cols):
-        ws.cell(1, start_col + 2 + i).value = f"POI {ec}"
+        ws.cell(1, start_col + 4 + i).value = f"POI {ec}"
 
     coords_to_query = []
     row_indices = []
@@ -402,6 +991,11 @@ def process_excel(file_bytes: bytes, df_poi, tree, name_col, extra_cols, max_rad
     missing_rows = 0
 
     for r in range(2, ws.max_row + 1):
+        if dur_col:
+            d_min = parse_duration_minutes(ws.cell(r, dur_col).value)
+            ws.cell(r, start_col + 2).value = None if pd.isna(d_min) else round(float(d_min), 1)
+            ws.cell(r, start_col + 3).value = classify_risk(d_min)
+
         lat, lon = extract_latlon(ws.cell(r, longlat_col).value)
         if lat is not None:
             already_had_longlat += 1
@@ -440,19 +1034,54 @@ def process_excel(file_bytes: bytes, df_poi, tree, name_col, extra_cols, max_rad
                 ws.cell(row_num, start_col).value = df_poi.at[p_idx, name_col]
                 ws.cell(row_num, start_col + 1).value = d_val
                 for i, ec in enumerate(extra_cols):
-                    ws.cell(row_num, start_col + 2 + i).value = df_poi.at[p_idx, ec]
+                    ws.cell(row_num, start_col + 4 + i).value = df_poi.at[p_idx, ec]
                 matched_within_radius += 1
             else:
                 ws.cell(row_num, start_col).value = "Di luar radius"
                 ws.cell(row_num, start_col + 1).value = d_val
 
+    temp_buf = io.BytesIO()
+    wb.save(temp_buf)
+    temp_buf.seek(0)
+    preview_df = pd.read_excel(io.BytesIO(temp_buf.getvalue()), sheet_name=ws.title)
+    analytics = build_behavior_analytics(preview_df)
+
+    # Tambah sheet Analisa Perilaku di Excel
+    if "Analisa Perilaku" in wb.sheetnames:
+        del wb["Analisa Perilaku"]
+    ws_an = wb.create_sheet("Analisa Perilaku")
+    ws_an.views.sheetView[0].showGridLines = True
+    ws_an.cell(1, 1, "RINGKASAN ANALISA PERILAKU DRIVER").font = Font(bold=True, size=14, color="0F172A")
+    summary_df = pd.DataFrame([
+        ("Total Kejadian Alert", analytics["total_events"]),
+        ("Total Durasi (Menit)", analytics["total_min"]),
+        ("Total Durasi (Jam)", round(analytics["total_min"] / 60.0, 2)),
+        ("Rata-rata Durasi per Kejadian (Menit)", analytics["avg_min"]),
+        ("Durasi Terlama (Menit)", analytics["max_min"]),
+        ("Kejadian Risiko Tinggi (>30 mnt)", analytics["high_risk_count"]),
+        ("Jam Paling Rawan", analytics["peak_hour"]),
+    ], columns=["Indikator", "Nilai"])
+
+    next_r = write_table_to_ws(ws_an, 3, "1. Indikator Utama", summary_df)
+    if not analytics["by_risk"].empty:
+        next_r = write_table_to_ws(ws_an, next_r, "2. Distribusi Tingkat Risiko Durasi", analytics["by_risk"])
+    if not analytics["by_area"].empty:
+        next_r = write_table_to_ws(ws_an, next_r, "3. Rekap Kejadian per Area", analytics["by_area"])
+    if not analytics["by_poi"].empty:
+        next_r = write_table_to_ws(ws_an, next_r, "4. Top 10 POI Hotspot", analytics["by_poi"])
+    if not analytics["by_shift"].empty:
+        next_r = write_table_to_ws(ws_an, next_r, "5. Sebaran Waktu / Shift", analytics["by_shift"])
+    if not analytics["by_alert"].empty:
+        write_table_to_ws(ws_an, next_r, "6. Rekap per Jenis Alert", analytics["by_alert"])
+
+    for col_idx, w in {1: 42, 2: 24, 3: 20, 4: 20, 5: 18}.items():
+        ws_an.column_dimensions[openpyxl.utils.get_column_letter(col_idx)].width = w
+
     out_buffer = io.BytesIO()
     wb.save(out_buffer)
     out_buffer.seek(0)
 
-    preview_df = pd.read_excel(io.BytesIO(out_buffer.getvalue()))
     map_df = pd.DataFrame(coords_to_query, columns=["lat", "lon"]) if coords_to_query else pd.DataFrame(columns=["lat", "lon"])
-
     stats = {
         "total": max(0, ws.max_row - 1),
         "already_had": already_had_longlat,
@@ -460,7 +1089,8 @@ def process_excel(file_bytes: bytes, df_poi, tree, name_col, extra_cols, max_rad
         "matched": matched_within_radius,
         "missing": missing_rows,
     }
-    return out_buffer, preview_df, map_df, stats
+    pdf_bytes = generate_pdf_report(file_name, preview_df, stats, analytics)
+    return out_buffer, pdf_bytes, preview_df, map_df, stats, analytics
 
 
 # ==========================================================
@@ -470,10 +1100,7 @@ try:
     df_poi, tree, lat_col, lon_col, name_col, extra_cols = load_poi_index(DRIVE_FILE_ID)
 except Exception as e:
     st.error(f"Gagal memuat database POI dari Google Drive: {e}")
-    st.info(
-        "Pastikan file **poi_indonesia_all.csv** di Google Drive diatur aksesnya ke "
-        "**Anyone with the link (Viewer)**."
-    )
+    st.info("Pastikan file **poi_indonesia_all.csv** di Google Drive diatur aksesnya ke **Anyone with the link (Viewer)**.")
     st.stop()
 
 st.markdown(
@@ -483,24 +1110,21 @@ st.markdown(
             <span class="hero-dot"></span>
             {len(df_poi):,} Titik POI Indonesia Aktif
         </div>
-        <h1 class="hero-title">GPS → POI Indonesia</h1>
+        <h1 class="hero-title">GPS → POI &amp; Analisa Perilaku Driver</h1>
         <p class="hero-sub">
-            Ubah data koordinat GPS unit menjadi nama lokasi <b>Point of Interest (POI)</b> Indonesia secara instan.
-            Hyperlink <b>Google Maps</b> dan <b>StreetView</b> yang belum punya <code>LONGLAT</code> langsung diekstrak otomatis.
+            Upload data GPS unit untuk mengisi <b>LONGLAT</b> otomatis dari hyperlink <b>Google Maps / StreetView</b>,
+            memetakan <b>POI Indonesia terdekat</b>, sekaligus mendapatkan <b>dashboard grafik</b> &amp; <b>laporan PDF detail</b> perilaku driver.
         </p>
         <div class="hero-steps">
             <div class="step-pill"><b>1.</b> Upload Excel (.xlsx)</div>
-            <div class="step-pill"><b>2.</b> Otomatis Ekstrak Link &amp; Cocokkan POI</div>
-            <div class="step-pill"><b>3.</b> Cek Peta &amp; Download Hasil</div>
+            <div class="step-pill"><b>2.</b> Dashboard Grafik &amp; Peta Otomatis</div>
+            <div class="step-pill"><b>3.</b> Download Excel &amp; Laporan PDF</div>
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-# ==========================================================
-# PENGATURAN OPSIONAL & UPLOAD FILE
-# ==========================================================
 with st.expander("⚙️ Pengaturan Pencocokan (Opsional)"):
     col_set1, col_set2 = st.columns([2, 1])
     with col_set1:
@@ -512,60 +1136,56 @@ with st.expander("⚙️ Pengaturan Pencocokan (Opsional)"):
             step=100,
         )
     with col_set2:
-        st.caption(
-            f"**Skema Database POI**\n\n"
-            f"Nama POI: `{name_col}`  \n"
-            f"Koordinat: `{lat_col}`, `{lon_col}`"
-        )
+        st.caption(f"**Skema Database POI**\n\nNama POI: `{name_col}`  \nKoordinat: `{lat_col}`, `{lon_col}`")
 
 uploaded_file = st.file_uploader(
     "Seret & lepas file Excel GPS kamu di sini (.xlsx)",
     type=["xlsx"],
-    help="Mendukung format Excel dengan kolom LONGLAT dan/atau hyperlink Google Maps / StreetView.",
+    help="Mendukung format Excel dengan kolom AREA, Alert, Duration, Device Time, LONGLAT, dan hyperlink Google Maps / StreetView.",
 )
 
 # ==========================================================
-# HASIL PROSES
+# DASHBOARD & DOWNLOAD EXCEL + PDF
 # ==========================================================
 if uploaded_file is not None:
-    with st.spinner("Sedang mengekstrak koordinat & mencocokkan POI terdekat..."):
-        out_buffer, preview_df, map_df, stats = process_excel(
-            uploaded_file.getvalue(), df_poi, tree, name_col, extra_cols, max_radius
+    with st.spinner("Memproses POI, membangun grafik dashboard, dan menyusun laporan PDF..."):
+        out_buffer, pdf_bytes, preview_df, map_df, stats, an = process_excel(
+            uploaded_file.getvalue(), uploaded_file.name, df_poi, tree, name_col, extra_cols, max_radius
         )
 
     total = stats["total"]
     match_pct = (stats["matched"] / total * 100) if total > 0 else 0.0
+    base_name = os.path.splitext(uploaded_file.name)[0]
 
-    # KPI Cards
+    # KPI Row
     st.markdown(
         f"""
         <div class="kpi-grid">
             <div class="kpi-card blue">
-                <div class="kpi-label">Total Baris</div>
+                <div class="kpi-label">Total Kejadian</div>
                 <div class="kpi-value">{stats['total']:,}</div>
-                <div class="kpi-note">Data dari {uploaded_file.name}</div>
-            </div>
-            <div class="kpi-card violet">
-                <div class="kpi-label">LONGLAT dari Link</div>
-                <div class="kpi-value">{stats['filled_from_link']:,}</div>
-                <div class="kpi-note">Diekstrak dari GMap / StreetView</div>
+                <div class="kpi-note">{stats['filled_from_link']:,} LONGLAT diisi dari link</div>
             </div>
             <div class="kpi-card green">
                 <div class="kpi-label">Cocok POI</div>
                 <div class="kpi-value">{stats['matched']:,}</div>
                 <div class="kpi-note">{match_pct:.1f}% berhasil dipetakan</div>
             </div>
-            <div class="kpi-card amber">
-                <div class="kpi-label">Koordinat Kosong</div>
-                <div class="kpi-value">{stats['missing']:,}</div>
-                <div class="kpi-note">Baris tanpa data lokasi valid</div>
+            <div class="kpi-card violet">
+                <div class="kpi-label">Total Durasi Alert</div>
+                <div class="kpi-value">{an['total_min']:,.0f} mnt</div>
+                <div class="kpi-note">Rata-rata {an['avg_min']:,.1f} mnt / kejadian</div>
+            </div>
+            <div class="kpi-card rose">
+                <div class="kpi-label">Risiko Tinggi (&gt;30 mnt)</div>
+                <div class="kpi-value">{an['high_risk_count']:,}</div>
+                <div class="kpi-note">Terlama: {an['max_min']:,.0f} menit</div>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Progress Bar Akurasi Pemetaan
     st.markdown(
         f"""
         <div class="match-wrap">
@@ -581,25 +1201,100 @@ if uploaded_file is not None:
         unsafe_allow_html=True,
     )
 
-    # Download Button
-    st.download_button(
-        label="⬇️  Download Excel Hasil POI",
-        data=out_buffer,
-        file_name=f"HASIL_{uploaded_file.name}",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",
-        use_container_width=True,
-    )
+    # 2 Tombol Download berdampingan: Excel & PDF
+    col_dl1, col_dl2 = st.columns(2)
+    with col_dl1:
+        st.download_button(
+            label="⬇️  Download Excel Hasil (POI + Analisa)",
+            data=out_buffer,
+            file_name=f"HASIL_{uploaded_file.name}",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary",
+            use_container_width=True,
+        )
+    with col_dl2:
+        st.download_button(
+            label="📄  Download Laporan PDF Detail",
+            data=pdf_bytes,
+            file_name=f"LAPORAN_{base_name}.pdf",
+            mime="application/pdf",
+            type="secondary",
+            use_container_width=True,
+        )
 
     st.write("")
 
-    # Tab Pratinjau Tabel & Peta
-    tab_table, tab_map = st.tabs(["📋 Pratinjau Tabel", "🗺️ Peta Titik GPS"])
+    tab_an, tab_table, tab_map = st.tabs([
+        "📊 Dashboard Grafik & Analisa",
+        "📋 Pratinjau Tabel Data",
+        "🗺️ Peta Titik GPS",
+    ])
+
+    with tab_an:
+        top_area_txt = "-"
+        if not an["by_area"].empty:
+            r0 = an["by_area"].iloc[0]
+            top_area_txt = f"<b>{r0['Area']}</b> ({int(r0['Jumlah_Kejadian'])} kejadian, total {r0['Total_Menit']} menit)"
+
+        top_poi_txt = "-"
+        if not an["by_poi"].empty:
+            p0 = an["by_poi"].iloc[0]
+            top_poi_txt = f"<b>{p0['POI Terdekat']}</b> ({int(p0['Jumlah_Kejadian'])} kejadian, {p0['Total_Menit']} menit)"
+
+        st.markdown(
+            f"""
+            <div class="insight-box">
+                <div class="insight-title">🔎 Ringkasan Temuan &amp; Prioritas Evaluasi</div>
+                • Area dengan total durasi kejadian tertinggi: {top_area_txt}.<br>
+                • Jam paling rawan terjadinya alert: <b>{an['peak_hour']}</b>.<br>
+                • Titik POI hotspot utama: {top_poi_txt}.<br>
+                • Terdapat <b>{an['high_risk_count']} kejadian berisiko tinggi (&gt;30 menit)</b> yang disarankan segera diverifikasi ke driver / tim operasional lapangan.
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        # 4 Grafik Dark-Mode Matplotlib
+        dark_figs = build_charts(an, dark=True)
+        c_row1_l, c_row1_r = st.columns([1.2, 1])
+        with c_row1_l:
+            if "area" in dark_figs:
+                st.pyplot(dark_figs["area"], use_container_width=True)
+                plt.close(dark_figs["area"])
+        with c_row1_r:
+            if "risk" in dark_figs:
+                st.pyplot(dark_figs["risk"], use_container_width=True)
+                plt.close(dark_figs["risk"])
+
+        c_row2_l, c_row2_r = st.columns(2)
+        with c_row2_l:
+            if "hour" in dark_figs:
+                st.pyplot(dark_figs["hour"], use_container_width=True)
+                plt.close(dark_figs["hour"])
+        with c_row2_r:
+            if "poi" in dark_figs:
+                st.pyplot(dark_figs["poi"], use_container_width=True)
+                plt.close(dark_figs["poi"])
+
+        # Tabel Rekap Ringkas
+        col_t1, col_t2 = st.columns(2)
+        with col_t1:
+            st.subheader("Rekap per Area")
+            if not an["by_area"].empty:
+                st.dataframe(an["by_area"], use_container_width=True, hide_index=True)
+        with col_t2:
+            st.subheader("Sebaran Waktu / Shift")
+            if not an["by_shift"].empty:
+                st.dataframe(an["by_shift"], use_container_width=True, hide_index=True)
+
+        st.subheader("Top 10 POI Hotspot")
+        if not an["by_poi"].empty:
+            st.dataframe(an["by_poi"], use_container_width=True, hide_index=True)
 
     with tab_table:
         search_q = st.text_input(
             "Filter cepat",
-            placeholder="Ketik kata kunci (misal: area, nama POI, atau tanggal)...",
+            placeholder="Ketik kata kunci (misal: area, nama POI, risiko tinggi, atau tanggal)...",
             label_visibility="collapsed",
         )
         display_df = preview_df
@@ -609,12 +1304,11 @@ if uploaded_file is not None:
             ).any(axis=1)
             display_df = display_df[mask]
             st.caption(f"Menampilkan **{len(display_df):,}** baris yang cocok dengan `\"{search_q.strip()}\"`")
-
         st.dataframe(display_df, use_container_width=True, hide_index=True, height=440)
 
     with tab_map:
         if not map_df.empty:
-            st.caption(f"Sebaran **{len(map_df):,}** titik GPS yang berhasil diekstrak di Indonesia.")
+            st.caption(f"Sebaran **{len(map_df):,}** titik GPS kejadian di Indonesia.")
             st.map(map_df, latitude="lat", longitude="lon", size=40, color="#38bdf8")
         else:
             st.info("Tidak ada koordinat valid yang dapat ditampilkan di peta.")
@@ -622,13 +1316,13 @@ else:
     st.markdown(
         """
         <div style="text-align:center; padding: 1.5rem 1rem; color: #94a3b8; font-size: 0.9rem;">
-            Belum ada file yang di-upload. Unggah file <b>.xlsx</b> di atas untuk melihat ringkasan, pratinjau tabel, dan peta lokasi.
+            Belum ada file yang di-upload. Unggah file <b>.xlsx</b> di atas untuk melihat dashboard grafik, peta lokasi, serta download laporan Excel &amp; PDF detail.
         </div>
         """,
         unsafe_allow_html=True,
     )
 
 st.markdown(
-    '<div class="app-footer">GPS → POI Indonesia • Pencocokan Spasial BallTree (Haversine) • Siap Pakai untuk Tim Operasional</div>',
+    '<div class="app-footer">GPS → POI &amp; Analisa Perilaku Driver • Grafik Matplotlib &amp; Laporan PDF Otomatis • Siap Pakai untuk Tim Operasional</div>',
     unsafe_allow_html=True,
 )
