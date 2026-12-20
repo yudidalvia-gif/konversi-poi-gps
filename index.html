@@ -311,8 +311,8 @@
       <div class="brand">
         <div class="brand-icon">📍</div>
         <div>
-          <p class="brand-title">SETRA PRABA PERKASA</p>
-          <p class="brand-sub">Behavior Driver Analysis &amp; Audit</p>
+          <p class="brand-title">GPS → POI Analysis</p>
+          <p class="brand-sub">Behavior Driver &amp; Audit</p>
         </div>
       </div>
 
@@ -324,7 +324,7 @@
 
       <div class="sidebar-section">
         <details open>
-          <summary>Source POI Internal (Live)</summary>
+          <summary>Sumber POI Internal (Live)</summary>
           <div class="side-field">
             <label for="poiCsvUrl">URL Published CSV POI</label>
             <input type="text" id="poiCsvUrl" value="https://docs.google.com/spreadsheets/d/e/2PACX-1vSZuQS_ZCM1vq6Lyebs5be14bNRoNUnRlac9A38EyLjTNn9Ecl816SY_HT7Yx_9zVvw-RQFiw-1yySS/pub?gid=0&single=true&output=csv" />
@@ -1549,47 +1549,521 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  document.getElementById('btnDlPdf').addEventListener('click', () => {
+  function pdfSafe(t, maxLen) {
+    let s = String(t ?? '-').replace(/[\u2013\u2014]/g, '-').replace(/\u2192/g, '->').replace(/\u2022/g, '-');
+    s = s.replace(/[^\x20-\x7E\xA0-\xFF]/g, '');
+    if (maxLen && s.length > maxLen) s = s.slice(0, maxLen - 3) + '...';
+    return s;
+  }
+
+  function renderOffscreenChartPng(width, height, config) {
+    return new Promise(resolve => {
+      try {
+        const cvs = document.createElement('canvas');
+        cvs.width = width;
+        cvs.height = height;
+        const ctx = cvs.getContext('2d');
+        // Latar putih agar bersih di PDF
+        const bgPlugin = {
+          id: 'whiteBg',
+          beforeDraw(c) {
+            const g = c.ctx;
+            g.save();
+            g.fillStyle = '#ffffff';
+            g.fillRect(0, 0, c.width, c.height);
+            g.restore();
+          }
+        };
+        const ch = new Chart(ctx, {
+          ...config,
+          plugins: [bgPlugin, ...(config.plugins || [])],
+          options: { ...(config.options || {}), animation: false, responsive: false, maintainAspectRatio: false }
+        });
+        const dataUrl = cvs.toDataURL('image/png', 1.0);
+        ch.destroy();
+        resolve(dataUrl);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  }
+
+  function buildPdfRecommendations(an, rows) {
+    const recs = [];
+    const total = Math.max(1, an.total);
+    const totalMin = Math.max(0.1, an.totalMin);
+    const highPct = (an.highRisk / total * 100);
+    const intPct = (an.intCnt / total * 100);
+    const unmappedCnt = Math.max(0, an.total - an.intCnt - an.umumCnt);
+
+    const over60 = rows.filter(r => isFinite(r.durMin) && r.durMin >= 60);
+    const over120 = rows.filter(r => isFinite(r.durMin) && r.durMin >= 120);
+
+    // 1. Prioritas Area
+    if (an.byArea.length) {
+      const topAreas = an.byArea.slice(0, 3);
+      const topAreaSum = topAreas.reduce((a, x) => a + x.sum, 0);
+      const share = (topAreaSum / totalMin * 100).toFixed(1);
+      const names = topAreas.map(x => `${x.key} (${x.cnt}x, ${x.sum.toFixed(0)} mnt)`).join(', ');
+      recs.push({
+        prio: 'PRIORITAS TINGGI',
+        judul: 'Fokus Audit & Briefing Koordinator Area Teratas',
+        isi: `Top ${topAreas.length} area menyumbang ${share}% dari total durasi alert: ${names}. Lakukan evaluasi harian bersama koordinator area untuk menelusuri penyebab dominan (antrean muat/bongkar, macet, atau pola berhenti tidak terjadwal).`
+      });
+    }
+
+    // 2. Kasus Risiko Tinggi & Ekstrem
+    if (an.highRisk > 0) {
+      let detailExt = '';
+      if (over120.length > 0) {
+        detailExt = ` Tercatat ${over120.length} kejadian ekstrem >= 2 jam dan ${over60.length} kejadian >= 1 jam (terlama ${an.maxMin.toFixed(0)} mnt).`;
+      } else if (over60.length > 0) {
+        detailExt = ` Tercatat ${over60.length} kejadian >= 1 jam (terlama ${an.maxMin.toFixed(0)} mnt).`;
+      }
+      recs.push({
+        prio: highPct >= 40 ? 'PRIORITAS TINGGI' : 'PRIORITAS SEDANG',
+        judul: `Verifikasi ${an.highRisk} Kejadian Risiko Tinggi (>30 mnt / ${highPct.toFixed(1)}%)`,
+        isi: `Prioritaskan konfirmasi langsung ke driver dan tim operasional untuk kejadian >30 menit guna memisahkan waktu tunggu operasional yang sah vs berhenti tidak produktif.${detailExt} Terapkan batas toleransi eskalasi otomatis (mis. pengingat WA/telepon bila berhenti >45 mnt di luar DC).`
+      });
+    }
+
+    // 3. Hotspot & POI Internal
+    if (an.byPoi.length) {
+      const p0 = an.byPoi[0];
+      const pShare = (p0.sum / totalMin * 100).toFixed(1);
+      recs.push({
+        prio: 'PRIORITAS SEDANG',
+        judul: `Evaluasi Dwell Time & Antrean di Titik Hotspot Utama`,
+        isi: `Titik hotspot terlama adalah ${p0.poi} [${p0.kat}] dengan ${p0.cnt} kejadian, total ${p0.sum.toFixed(1)} mnt (${pShare}% total durasi, rata-rata ${p0.avg.toFixed(1)} mnt/kejadian). ${intPct >= 15 ? `Karena ${intPct.toFixed(1)}% kejadian berada di POI Internal, disarankan cek jadwal kedatangan & kapasitas bongkar-muat di lokasi internal/DC.` : `Tinjau apakah titik ini merupakan lokasi istirahat/customer berulang yang perlu didaftarkan ke POI Internal.`}`
+      });
+    }
+
+    // 4. Pengawasan Jam & Shift Rawan
+    if (an.peakHour && an.peakHour !== '-') {
+      const topShift = an.byShift.length ? `${an.byShift[0].key} (${an.byShift[0].cnt} kejadian, ${an.byShift[0].sum.toFixed(0)} mnt)` : '-';
+      recs.push({
+        prio: 'PENCEGAHAN',
+        judul: 'Penguatan Monitoring pada Jam & Shift Paling Rawan',
+        isi: `Puncak alert terjadi pada jam ${an.peakHour} dengan shift paling padat yaitu ${topShift}. Jadwalkan pengecekan live GPS proaktif oleh tim monitoring 15-30 menit sebelum jam rawan untuk mencegah durasi alert membesar.`
+      });
+    }
+
+    // 5. Kualitas Master Data POI
+    if (unmappedCnt > 0 || an.umumCnt > an.intCnt * 2) {
+      const umumTop = an.byPoi.filter(x => !an.byKat.some(k => k.key === x.kat && !/umum|luar|belum/i.test(k.key))).slice(0, 2);
+      const contoh = umumTop.length ? ` (contoh: ${umumTop.map(x => x.poi).join(', ')})` : '';
+      recs.push({
+        prio: 'PERBAIKAN DATA',
+        judul: 'Pemutakhiran Master POI Internal di Google Sheets',
+        isi: `${unmappedCnt > 0 ? `Masih terdapat ${unmappedCnt} kejadian belum terpetakan ke POI. ` : ''}Sebanyak ${an.umumCnt} kejadian (${(an.umumCnt/total*100).toFixed(1)}%) jatuh di kategori POI Umum${contoh}. Daftarkan lokasi customer, DC, bengkel, atau rest area resmi ke Google Sheets POI Internal agar otomatis ter-highlight kuning dan lebih akurat pada evaluasi berikutnya.`
+      });
+    }
+
+    return recs;
+  }
+
+  document.getElementById('btnDlPdf').addEventListener('click', async () => {
     if (!state.analytics) return;
-    const { jsPDF } = window.jspdf;
-    const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
-    const an = state.analytics;
-    doc.setFillColor(15, 23, 42);
-    doc.rect(0, 0, 210, 28, 'F');
-    doc.setTextColor(255, 255, 255);
-    doc.setFontSize(14);
-    doc.text('LAPORAN ANALISA PERILAKU DRIVER (GPS -> POI)', 12, 12);
-    doc.setFontSize(9);
-    doc.setTextColor(186, 230, 253);
-    doc.text(`File: ${state.rawFileName}  |  Dicetak: ${new Date().toLocaleString('id-ID')}`, 12, 20);
+    const btn = document.getElementById('btnDlPdf');
+    const oldLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Menyusun PDF...';
 
-    doc.setTextColor(15, 23, 42);
-    doc.setFontSize(10);
-    doc.text(`Total Kejadian: ${an.total}   |   POI Internal: ${an.intCnt}   |   Total Durasi: ${an.totalMin} mnt   |   Risiko Tinggi: ${an.highRisk}`, 12, 36);
-    doc.text(`Jam Rawan: ${an.peakHour}`, 12, 42);
+    try {
+      const { jsPDF } = window.jspdf;
+      const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+      const an = state.analytics;
+      const rows = state.filteredRows;
+      const total = Math.max(1, an.total);
+      const totalMin = Math.max(0.1, an.totalMin);
+      const matched = an.intCnt + an.umumCnt;
+      const matchPct = (matched / total * 100);
+      const intPct = (an.intCnt / total * 100);
+      const umumPct = (an.umumCnt / total * 100);
+      const highPct = (an.highRisk / total * 100);
+      const unmappedCnt = Math.max(0, an.total - matched);
 
-    doc.autoTable({
-      startY: 48,
-      head: [['Kategori POI', 'Kejadian', 'Total Mnt', 'Rata2 Mnt', 'Risiko Tinggi']],
-      body: an.byKat.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]),
-      headStyles: { fillColor: [30, 58, 138] },
-      styles: { fontSize: 8 }
-    });
-    doc.autoTable({
-      startY: doc.lastAutoTable.finalY + 8,
-      head: [['Area', 'Kejadian', 'Total Mnt', 'Rata2 Mnt', 'Risiko Tinggi']],
-      body: an.byArea.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]),
-      headStyles: { fillColor: [30, 58, 138] },
-      styles: { fontSize: 8 }
-    });
-    doc.autoTable({
-      startY: doc.lastAutoTable.finalY + 8,
-      head: [['POI Hotspot', 'Kategori', 'Kejadian', 'Total Mnt', 'Rata2 Mnt']],
-      body: an.byPoi.map(x => [x.poi, x.kat, x.cnt, x.sum, x.avg]),
-      headStyles: { fillColor: [13, 148, 136] },
-      styles: { fontSize: 8 }
-    });
-    doc.save(`LAPORAN_${state.rawFileName.replace(/\.xlsx$/i,'')}.pdf`);
+      // Filter info aktif
+      const fParts = [];
+      const fArea = document.getElementById('fArea').value;
+      const fKat = document.getElementById('fKat').value;
+      const fSrc = document.getElementById('fSrc').value;
+      const fRisk = document.getElementById('fRisk').value;
+      const fQ = document.getElementById('fSearch').value.trim();
+      if (fArea) fParts.push(`Area: ${fArea}`);
+      if (fKat) fParts.push(`Kategori: ${fKat}`);
+      if (fSrc) fParts.push(`Sumber: ${fSrc}`);
+      if (fRisk) fParts.push(`Risiko: ${fRisk}`);
+      if (fQ) fParts.push(`Cari: "${fQ}"`);
+      const filterText = fParts.length ? `Filter Aktif: ${fParts.join(' | ')}` : 'Cakupan Data: Seluruh Data (Tanpa Filter)';
+
+      // Banner Halaman 1
+      doc.setFillColor(15, 23, 42);
+      doc.rect(0, 0, 210, 31, 'F');
+      doc.setFillColor(14, 165, 233);
+      doc.rect(0, 31, 210, 1.4, 'F');
+      doc.setTextColor(255, 255, 255);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14.5);
+      doc.text('LAPORAN ANALISA PERILAKU DRIVER & PEMETAAN POI', 12, 11.5);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.3);
+      doc.setTextColor(186, 230, 253);
+      doc.text(pdfSafe(`File: ${state.rawFileName}  |  Dicetak: ${new Date().toLocaleString('id-ID')}`), 12, 18.5);
+      doc.setTextColor(226, 232, 240);
+      doc.text(pdfSafe(filterText, 115), 12, 24.5);
+
+      // 4 KPI Cards
+      const kpis = [
+        ['TOTAL KEJADIAN', `${fmtNum(an.total)}`, `${matchPct.toFixed(1)}% terpetakan (${fmtNum(state.filledFromLink)} dr link)`, [14, 165, 233]],
+        ['POI INTERNAL', `${fmtNum(an.intCnt)} (${intPct.toFixed(1)}%)`, `${fmtNum(an.umumCnt)} di POI Umum (${umumPct.toFixed(1)}%)`, [234, 179, 8]],
+        ['TOTAL DURASI', `${fmtNum(an.totalMin, 0)} mnt`, `${(an.totalMin / 60).toFixed(1)} jam | Rata2 ${an.avgMin.toFixed(1)} mnt`, [99, 102, 241]],
+        ['RISIKO TINGGI', `${fmtNum(an.highRisk)} (${highPct.toFixed(1)}%)`, `>30 mnt | Terlama ${an.maxMin.toFixed(0)} mnt`, [225, 29, 72]]
+      ];
+      let y = 37;
+      const bw = 44.5, gap = 2.7;
+      kpis.forEach(([lbl, val, sub, rgb], i) => {
+        const x = 12 + i * (bw + gap);
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(x, y, bw, 20, 1.5, 1.5, 'FD');
+        doc.setFillColor(rgb[0], rgb[1], rgb[2]);
+        doc.rect(x, y, bw, 1.8, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.5);
+        doc.setTextColor(100, 116, 139);
+        doc.text(lbl, x + 2.5, y + 5.8);
+        doc.setFontSize(10.8);
+        doc.setTextColor(15, 23, 42);
+        doc.text(pdfSafe(val), x + 2.5, y + 11.8);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.2);
+        doc.setTextColor(71, 85, 105);
+        doc.text(pdfSafe(sub, 34), x + 2.5, y + 16.8);
+      });
+      y += 26;
+
+      // 1. Ringkasan Eksekutif & Temuan Utama
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('1. Ringkasan Eksekutif & Analisis Temuan Utama', 12, y);
+      y += 5;
+
+      const over60Cnt = rows.filter(r => isFinite(r.durMin) && r.durMin >= 60).length;
+      const over120Cnt = rows.filter(r => isFinite(r.durMin) && r.durMin >= 120).length;
+      const topKat = an.byKat[0] ? `${an.byKat[0].key} (${an.byKat[0].cnt} kejadian, ${an.byKat[0].sum.toFixed(1)} mnt / ${(an.byKat[0].sum/totalMin*100).toFixed(1)}%)` : '-';
+      const topArea = an.byArea[0] ? `${an.byArea[0].key} (${an.byArea[0].cnt} kejadian, ${an.byArea[0].sum.toFixed(1)} mnt / ${(an.byArea[0].sum/totalMin*100).toFixed(1)}%)` : '-';
+      const topPoi = an.byPoi[0] ? `${an.byPoi[0].poi} [${an.byPoi[0].kat}] (${an.byPoi[0].cnt}x, ${an.byPoi[0].sum.toFixed(1)} mnt, rata2 ${an.byPoi[0].avg.toFixed(1)} mnt)` : '-';
+      const topShift = an.byShift[0] ? `${an.byShift[0].key} (${an.byShift[0].cnt} kejadian, ${an.byShift[0].sum.toFixed(1)} mnt)` : '-';
+      const topAlert = an.byAlert && an.byAlert[0] ? `${an.byAlert[0].key} (${an.byAlert[0].cnt} kejadian, ${an.byAlert[0].sum.toFixed(1)} mnt)` : '-';
+
+      const findings = [
+        `- Pemetaan Sumber POI: ${an.intCnt} kejadian (${intPct.toFixed(1)}%) berada di POI Internal Spreadsheet (kuning), ${an.umumCnt} kejadian (${umumPct.toFixed(1)}%) di POI Indonesia Umum, dan ${unmappedCnt} belum terpetakan.`,
+        `- Kategori POI Dominan: ${topKat}.`,
+        `- Area Prioritas Utama: ${topArea}.`,
+        `- Titik Hotspot Terlama: ${topPoi}.`,
+        `- Pola Waktu & Shift Rawan: Puncak alert jam ${an.peakHour} | Shift terpadat: ${topShift}.`,
+        `- Jenis Alert Terbanyak: ${topAlert}.`,
+        `- Sebaran Durasi Risiko: ${an.highRisk} kejadian >30 mnt (${highPct.toFixed(1)}%), termasuk ${over60Cnt} kejadian >=60 mnt dan ${over120Cnt} kejadian ekstrem >=120 mnt (terlama ${an.maxMin.toFixed(0)} mnt).`
+      ];
+
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      const findLines = findings.flatMap(line => doc.splitTextToSize(pdfSafe(line), 180));
+      const boxH = findLines.length * 4.1 + 5;
+      doc.roundedRect(12, y, 186, boxH, 1.5, 1.5, 'FD');
+      doc.setFillColor(37, 99, 235);
+      doc.rect(12, y, 1.4, boxH, 'F');
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.0);
+      doc.setTextColor(30, 41, 59);
+      doc.text(findLines, 16, y + 5.2);
+      y += boxH + 6;
+
+      // 2. Rekomendasi Tindak Lanjut Berbasis Temuan
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('2. Rekomendasi Tindak Lanjut & Prioritas Evaluasi', 12, y);
+      y += 4.5;
+
+      const recs = buildPdfRecommendations(an, rows);
+      const prioColors = {
+        'PRIORITAS TINGGI': [220, 38, 38],
+        'PRIORITAS SEDANG': [217, 119, 6],
+        'PENCEGAHAN': [37, 99, 235],
+        'PERBAIKAN DATA': [13, 148, 136]
+      };
+      recs.forEach(rc => {
+        const bodyLines = doc.splitTextToSize(pdfSafe(rc.isi), 178);
+        const rh = bodyLines.length * 3.9 + 9.2;
+        if (y + rh > 276) { doc.addPage(); y = 20; }
+        const pc = prioColors[rc.prio] || [71, 85, 105];
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(226, 232, 240);
+        doc.roundedRect(12, y, 186, rh, 1.2, 1.2, 'FD');
+        doc.setFillColor(pc[0], pc[1], pc[2]);
+        doc.rect(12, y, 1.5, rh, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.6);
+        doc.setTextColor(pc[0], pc[1], pc[2]);
+        doc.text(rc.prio, 16, y + 4.3);
+        doc.setFontSize(8.2);
+        doc.setTextColor(15, 23, 42);
+        doc.text(pdfSafe(rc.judul), 16 + doc.getTextWidth(rc.prio) + 3, y + 4.3);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7.6);
+        doc.setTextColor(51, 65, 85);
+        doc.text(bodyLines, 16, y + 8.6);
+        y += rh + 2.6;
+      });
+
+      // 3. Visualisasi Grafik (render offscreen Chart.js agar selalu tersedia dari tab mana pun)
+      doc.addPage();
+      y = 18;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text('3. Visualisasi Grafik Analisis Perilaku Driver & POI', 12, y);
+      y += 5;
+
+      const topA = an.byArea.slice(0, 8);
+      const maxA = Math.max(...topA.map(x => x.sum), 1);
+      const imgArea = await renderOffscreenChartPng(780, 440, {
+        type: 'bar',
+        plugins: [barLabelPlugin],
+        data: {
+          labels: topA.map(x => pdfSafe(x.key, 26)),
+          datasets: [{ data: topA.map(x => x.sum), _counts: topA.map(x => x.cnt), _suffix: ' mnt', backgroundColor: '#0ea5e9', borderRadius: 4 }]
+        },
+        options: {
+          indexAxis: 'y', layout: { padding: { right: 90, top: 8, left: 6, bottom: 6 } },
+          scales: { x: { suggestedMax: maxA * 1.3 }, y: { ticks: { font: { size: 11 } } } },
+          plugins: { legend: { display: false }, title: { display: true, text: 'Total Durasi Alert per Area (Menit)', font: { size: 15, weight: 'bold' }, color: '#0f172a' } }
+        }
+      });
+
+      const rColor = { 'Tinggi (>30 mnt)':'#f43f5e', 'Sedang (20-30 mnt)':'#f59e0b', 'Ringan (<20 mnt)':'#10b981', 'Tidak Diketahui':'#64748b' };
+      const imgRisk = await renderOffscreenChartPng(620, 440, {
+        type: 'doughnut',
+        plugins: [donutLabelPlugin],
+        data: {
+          labels: an.byRisk.map(x => `${x.key} (${x.cnt})`),
+          datasets: [{ data: an.byRisk.map(x => x.cnt), backgroundColor: an.byRisk.map(x => rColor[x.key] || '#94a3b8'), borderColor: '#ffffff', borderWidth: 2 }]
+        },
+        options: {
+          cutout: '52%',
+          plugins: { legend: { position: 'bottom', labels: { font: { size: 12 } } }, title: { display: true, text: 'Proporsi Tingkat Risiko Durasi', font: { size: 15, weight: 'bold' }, color: '#0f172a' } }
+        }
+      });
+
+      const topK = an.byKat.slice(0, 8);
+      const maxK = Math.max(...topK.map(x => x.sum), 1);
+      const imgKat = await renderOffscreenChartPng(780, 430, {
+        type: 'bar',
+        plugins: [barLabelPlugin],
+        data: {
+          labels: topK.map(x => pdfSafe(x.key, 26)),
+          datasets: [{ data: topK.map(x => x.sum), _counts: topK.map(x => x.cnt + 'x'), _suffix: ' mnt', backgroundColor: topK.map(x => /umum|luar|belum/i.test(x.key) ? '#64748b' : '#eab308'), borderRadius: 4 }]
+        },
+        options: {
+          indexAxis: 'y', layout: { padding: { right: 90, top: 8, left: 6, bottom: 6 } },
+          scales: { x: { suggestedMax: maxK * 1.3 }, y: { ticks: { font: { size: 11 } } } },
+          plugins: { legend: { display: false }, title: { display: true, text: 'Total Durasi per Kategori POI (Kuning = Internal)', font: { size: 14, weight: 'bold' }, color: '#0f172a' } }
+        }
+      });
+
+      const maxH = Math.max(...an.hourArr, 1);
+      const imgHour = await renderOffscreenChartPng(720, 430, {
+        type: 'bar',
+        data: {
+          labels: Array.from({length:24}, (_,i) => String(i).padStart(2,'0')),
+          datasets: [{ data: an.hourArr, backgroundColor: an.hourArr.map(v => v === maxH && v > 0 ? '#f43f5e' : '#6366f1'), borderRadius: 3 }]
+        },
+        options: {
+          scales: { y: { beginAtZero: true } },
+          plugins: { legend: { display: false }, title: { display: true, text: 'Distribusi Jam Rawan Kejadian (00:00 - 23:00)', font: { size: 14, weight: 'bold' }, color: '#0f172a' } }
+        }
+      });
+
+      const topP = an.byPoi.slice(0, 10);
+      const maxP = Math.max(...topP.map(x => x.sum), 1);
+      const imgPoi = topP.length ? await renderOffscreenChartPng(1100, 430, {
+        type: 'bar',
+        plugins: [barLabelPlugin],
+        data: {
+          labels: topP.map(x => pdfSafe(`${x.poi} [${x.kat}]`, 40)),
+          datasets: [{ data: topP.map(x => x.sum), _counts: topP.map(x => x.cnt + 'x'), _suffix: ' mnt', backgroundColor: '#14b8a6', borderRadius: 4 }]
+        },
+        options: {
+          indexAxis: 'y', layout: { padding: { right: 95, top: 8, left: 6, bottom: 6 } },
+          scales: { x: { suggestedMax: maxP * 1.25 }, y: { ticks: { font: { size: 11 } } } },
+          plugins: { legend: { display: false }, title: { display: true, text: 'Top 10 POI Hotspot (Nama & Kategori)', font: { size: 15, weight: 'bold' }, color: '#0f172a' } }
+        }
+      }) : null;
+
+      if (imgArea) doc.addImage(imgArea, 'PNG', 12, y, 98, 56);
+      if (imgRisk) doc.addImage(imgRisk, 'PNG', 113, y, 85, 56);
+      y += 61;
+      if (imgKat) doc.addImage(imgKat, 'PNG', 12, y, 96, 54);
+      if (imgHour) doc.addImage(imgHour, 'PNG', 111, y, 87, 54);
+      y += 60;
+      if (imgPoi) doc.addImage(imgPoi, 'PNG', 12, y, 186, 73);
+
+      // Helper tabel dengan judul section
+      const addSectionTable = (title, head, body, fillRgb = [30, 41, 59], opts = {}) => {
+        if (!body.length) return;
+        let startY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : 20) + 10;
+        if (opts.forceNewPage || startY > 248) { doc.addPage(); startY = 18; }
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.6);
+        doc.setTextColor(15, 23, 42);
+        doc.text(pdfSafe(title), 12, startY);
+        doc.autoTable({
+          startY: startY + 2.5,
+          margin: { left: 12, right: 12 },
+          head: [head],
+          body,
+          headStyles: { fillColor: fillRgb, fontSize: 7.4, fontStyle: 'bold', cellPadding: 2.2 },
+          styles: { fontSize: 7.2, cellPadding: 1.9, textColor: [30, 41, 59], overflow: 'linebreak' },
+          alternateRowStyles: { fillColor: [248, 250, 252] },
+          ...(opts.tableOpts || {})
+        });
+      };
+
+      // 4. Tabel Rekapitulasi Lengkap
+      doc.addPage();
+      doc.lastAutoTable = { finalY: 8 };
+      addSectionTable(
+        '4. Rekapitulasi per Kategori POI',
+        ['Kategori POI', 'Kejadian', 'Total Mnt', 'Porsi %', 'Rata2 Mnt', 'Risiko Tinggi'],
+        an.byKat.map(x => [pdfSafe(x.key), x.cnt, x.sum.toFixed(1), `${(x.sum/totalMin*100).toFixed(1)}%`, x.avg.toFixed(1), x.high]),
+        [30, 41, 59],
+        { forceNewPage: false }
+      );
+      addSectionTable(
+        '5. Rekapitulasi per Sumber POI',
+        ['Sumber POI', 'Kejadian', 'Porsi Kejadian', 'Total Mnt', 'Porsi Durasi'],
+        an.bySrc.map(x => [pdfSafe(x.key), x.cnt, `${(x.cnt/total*100).toFixed(1)}%`, x.sum.toFixed(1), `${(x.sum/totalMin*100).toFixed(1)}%`]),
+        [51, 65, 85]
+      );
+      addSectionTable(
+        '6. Distribusi Tingkat Risiko Durasi',
+        ['Tingkat Risiko', 'Kejadian', 'Porsi %', 'Total Mnt', 'Porsi Durasi'],
+        an.byRisk.map(x => [pdfSafe(x.key), x.cnt, `${(x.cnt/total*100).toFixed(1)}%`, x.sum.toFixed(1), `${(x.sum/totalMin*100).toFixed(1)}%`]),
+        [185, 28, 28]
+      );
+      addSectionTable(
+        '7. Rekapitulasi per Area (Diurutkan Total Durasi Tertinggi)',
+        ['Area', 'Kejadian', 'Total Mnt', 'Porsi %', 'Rata2 Mnt', 'Risiko Tinggi', '% Tinggi'],
+        an.byArea.map(x => [pdfSafe(x.key), x.cnt, x.sum.toFixed(1), `${(x.sum/totalMin*100).toFixed(1)}%`, x.avg.toFixed(1), x.high, `${(x.high/Math.max(1,x.cnt)*100).toFixed(0)}%`]),
+        [30, 58, 138]
+      );
+      addSectionTable(
+        '8. Top 10 POI Hotspot (Nama & Kategori)',
+        ['POI Terdekat', 'Kategori POI', 'Kejadian', 'Total Mnt', 'Rata2 Mnt'],
+        an.byPoi.map(x => [pdfSafe(x.poi), pdfSafe(x.kat), x.cnt, x.sum.toFixed(1), x.avg.toFixed(1)]),
+        [13, 148, 136]
+      );
+      addSectionTable(
+        '9. Sebaran Kejadian per Waktu / Shift',
+        ['Waktu / Shift', 'Kejadian', 'Porsi %', 'Total Mnt', 'Rata2 Mnt'],
+        an.byShift.map(x => [pdfSafe(x.key), x.cnt, `${(x.cnt/total*100).toFixed(1)}%`, x.sum.toFixed(1), x.avg.toFixed(1)]),
+        [79, 70, 229]
+      );
+      if (an.byAlert && an.byAlert.length) {
+        addSectionTable(
+          '10. Rekapitulasi per Jenis Alert',
+          ['Jenis Alert', 'Kejadian', 'Total Mnt', 'Rata2 Mnt', 'Risiko Tinggi'],
+          an.byAlert.map(x => [pdfSafe(x.key), x.cnt, x.sum.toFixed(1), x.avg.toFixed(1), x.high]),
+          [51, 65, 85]
+        );
+      }
+
+      // 11. Top 25 Kasus Prioritas Terlama
+      const topCases = [...rows]
+        .filter(r => isFinite(r.durMin))
+        .sort((a, b) => b.durMin - a.durMin)
+        .slice(0, 25);
+      addSectionTable(
+        `11. Daftar ${topCases.length} Kasus Prioritas Tertinggi (Durasi Terlama; kuning = POI Internal)`,
+        ['No', 'Area', 'Waktu', 'Dur (mnt)', 'Kategori POI', 'POI Terdekat', 'Sumber'],
+        topCases.map((r, i) => [
+          i + 1,
+          pdfSafe(r.area, 26),
+          pdfSafe(String(r.waktu || '-').slice(0, 16)),
+          r.durMin.toFixed(1),
+          pdfSafe(r.poiKat, 22),
+          pdfSafe(r.poiName, 38),
+          r.sumber === 'POI Internal' ? 'Internal' : (r.sumber === 'POI Indonesia (Umum)' ? 'Umum' : '-')
+        ]),
+        [185, 28, 28],
+        {
+          forceNewPage: true,
+          tableOpts: {
+            didParseCell(data) {
+              if (data.section === 'body' && data.row.raw[6] === 'Internal') {
+                data.cell.styles.fillColor = [254, 240, 138];
+              }
+            }
+          }
+        }
+      );
+
+      // 12. Lampiran Detail Kejadian (maks. 200 baris, highlight kuning POI Internal)
+      const detRows = rows.slice(0, 200);
+      addSectionTable(
+        `12. Lampiran Detail Kejadian (${detRows.length} dari ${rows.length} baris; kuning = POI Internal)`,
+        ['No', 'Area', 'Waktu', 'Dur', 'Kategori', 'POI Terdekat', 'Sumber', 'Jrk (m)'],
+        detRows.map((r, i) => [
+          i + 1,
+          pdfSafe(r.area, 24),
+          pdfSafe(String(r.waktu || '-').slice(0, 16)),
+          isFinite(r.durMin) ? r.durMin.toFixed(1) : '-',
+          pdfSafe(r.poiKat, 20),
+          pdfSafe(r.poiName, 34),
+          r.sumber === 'POI Internal' ? 'Internal' : (r.sumber === 'POI Indonesia (Umum)' ? 'Umum' : '-'),
+          r.jarak !== null ? r.jarak.toFixed(1) : '-'
+        ]),
+        [30, 41, 59],
+        {
+          forceNewPage: true,
+          tableOpts: {
+            styles: { fontSize: 6.4, cellPadding: 1.5, textColor: [30, 41, 59] },
+            didParseCell(data) {
+              if (data.section === 'body' && data.row.raw[6] === 'Internal') {
+                data.cell.styles.fillColor = [254, 240, 138];
+              }
+            }
+          }
+        }
+      );
+
+      // Running Header & Footer di semua halaman (kecuali banner halaman 1)
+      const totalPages = doc.internal.getNumberOfPages();
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        if (p > 1) {
+          doc.setFont('helvetica', 'italic');
+          doc.setFontSize(7.2);
+          doc.setTextColor(100, 116, 139);
+          doc.text('Laporan Analisa Perilaku Driver & Pemetaan POI Indonesia', 12, 9);
+          doc.text(`Halaman ${p} dari ${totalPages}`, 198, 9, { align: 'right' });
+          doc.setDrawColor(226, 232, 240);
+          doc.line(12, 11, 198, 11);
+        }
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(148, 163, 184);
+        doc.text(`PT Setra Praba Perkasa - GPS -> POI Behavior Driver Analysis  |  Halaman ${p} / ${totalPages}`, 105, 291, { align: 'center' });
+      }
+
+      doc.save(`LAPORAN_${state.rawFileName.replace(/\.xlsx$/i, '')}.pdf`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = oldLabel;
+    }
   });
 
   // ==========================================
