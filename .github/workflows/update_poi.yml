@@ -1,0 +1,50 @@
+name: Update POI Nasional (Overture Maps)
+
+on:
+  # Jalan otomatis setiap tanggal 1 jam 02:00 WIB (19:00 UTC akhir bulan sebelumnya)
+  schedule:
+    - cron: "0 19 28 * *"
+  # Bisa dijalankan kapan saja lewat tombol "Run workflow" di tab Actions GitHub
+  workflow_dispatch:
+    inputs:
+      min_confidence:
+        description: "Batas minimum confidence Overture (0.0 - 1.0). Naikkan jika file > 95 MB."
+        required: false
+        default: "0.4"
+
+permissions:
+  contents: write
+
+jobs:
+  update-poi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install DuckDB
+        run: pip install --no-cache-dir duckdb
+
+      - name: Tarik POI Indonesia terbaru & kompres ke poi_slim.csv.gz
+        env:
+          MIN_CONFIDENCE: ${{ inputs.min_confidence || '0.4' }}
+        run: python fetch_overture_poi.py
+
+      - name: Commit & push poi_slim.csv.gz jika ada perubahan
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -z "$(git status --porcelain poi_slim.csv.gz)" ]; then
+            echo "Tidak ada perubahan pada poi_slim.csv.gz."
+          else
+            git add poi_slim.csv.gz
+            git commit -m "chore: auto-update poi_slim.csv.gz from Overture Maps"
+            git push
+          fi
