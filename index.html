@@ -344,13 +344,13 @@
           <summary>POI Umum Nasional (Opsional)</summary>
           <div class="side-field">
             <label for="nationalFile">Upload CSV POI Lokal (opsional)</label>
-            <input type="file" id="nationalFile" accept=".csv" style="font-size:11px;width:100%;" />
+            <input type="file" id="nationalFile" accept=".csv,.gz,.csv.gz" style="font-size:11px;width:100%;" />
           </div>
           <div class="side-field">
             <label for="maxNatRad">Batas Radius Umum (m, 0 = terdekat)</label>
             <input type="number" id="maxNatRad" value="0" min="0" max="50000" step="100" />
           </div>
-          <p id="natStatus" style="font-size:11px;color:#64748b;margin:6px 0 0;">Belum dimuat (opsional).</p>
+          <p id="natStatus" style="font-size:11px;color:#64748b;margin:6px 0 0;">Mencari <code>poi_slim.csv.gz</code> otomatis...</p>
         </details>
       </div>
 
@@ -365,6 +365,7 @@
         <p class="cr-title">📍 GPS → POI &amp; Behavior Driver <span>— Prioritas POI Spreadsheet + Highlight Kuning</span></p>
         <div class="legend-row">
           <span class="leg leg-int" id="badgePoiInt">■ POI Internal: Memuat...</span>
+          <span class="leg" id="badgePoiNat" style="background:#f1f5f9;color:#334155;border:1px solid #cbd5e1;">■ POI Nasional: Memuat...</span>
           <span class="leg leg-high">■ Risiko Tinggi (&gt;30 mnt)</span>
           <span class="leg leg-ok">■ Ringan (&lt;20 mnt)</span>
         </div>
@@ -461,7 +462,9 @@
     poiInternal: [],
     poiFailed: [],
     poiTotalRows: 0,
-    poiNational: [], // opsional bila user upload CSV nasional lokal
+    poiNational: [], // otomatis dari ./poi_slim.csv.gz atau upload manual
+    poiGrid: null,   // spatial grid index 0.05 derajat untuk pencarian cepat
+    poiGridStep: 0.05,
     rawFileName: '',
     headers: [],
     rows: [],         // semua baris hasil proses
@@ -674,36 +677,197 @@
     });
   }
 
-  // Upload opsional CSV POI Nasional lokal
-  document.getElementById('nationalFile').addEventListener('change', e => {
+  // ==========================================
+  // SPATIAL GRID INDEX + AUTO-LOAD poi_slim.csv.gz
+  // ==========================================
+  function buildSpatialGrid(pts, step = 0.05) {
+    const grid = new Map();
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const gx = Math.floor(p.lat / step);
+      const gy = Math.floor(p.lon / step);
+      const key = `${gx}_${gy}`;
+      let arr = grid.get(key);
+      if (!arr) { arr = []; grid.set(key, arr); }
+      arr.push(i);
+    }
+    return grid;
+  }
+
+  function findNearestNationalPoi(lat, lon) {
+    const pts = state.poiNational;
+    if (!pts.length) return { best: null, bestD: Infinity };
+    const grid = state.poiGrid;
+    const step = state.poiGridStep || 0.05;
+    if (!grid) {
+      let best = null, bestD = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const d = haversineMeters(lat, lon, pts[i].lat, pts[i].lon);
+        if (d < bestD) { bestD = d; best = pts[i]; }
+      }
+      return { best, bestD };
+    }
+
+    const gx = Math.floor(lat / step);
+    const gy = Math.floor(lon / step);
+    let best = null, bestD = Infinity;
+
+    // Cari dari ring terdekat (0..6 -> ~33 km), berhenti begitu kandidat pasti lebih dekat dari ring berikutnya
+    for (let r = 0; r <= 6; r++) {
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dy = -r; dy <= r; dy++) {
+          if (r > 0 && Math.abs(dx) < r && Math.abs(dy) < r) continue;
+          const bucket = grid.get(`${gx + dx}_${gy + dy}`);
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k++) {
+            const p = pts[bucket[k]];
+            const d = haversineMeters(lat, lon, p.lat, p.lon);
+            if (d < bestD) { bestD = d; best = p; }
+          }
+        }
+      }
+      if (best && r >= 1 && bestD <= r * step * 95000) return { best, bestD };
+    }
+
+    if (best) return { best, bestD };
+    // Fallback terakhir bila titik sangat jauh dari grid
+    for (let i = 0; i < pts.length; i++) {
+      const d = haversineMeters(lat, lon, pts[i].lat, pts[i].lon);
+      if (d < bestD) { bestD = d; best = pts[i]; }
+    }
+    return { best, bestD };
+  }
+
+  function applyNationalPoints(pts, label) {
+    state.poiNational = pts;
+    state.poiGrid = buildSpatialGrid(pts, state.poiGridStep);
+    const txt = `Aktif: ${pts.length.toLocaleString('id-ID')} titik (${label}).`;
+    const natEl = document.getElementById('natStatus');
+    const badgeEl = document.getElementById('badgePoiNat');
+    if (natEl) natEl.textContent = txt;
+    if (badgeEl) {
+      badgeEl.textContent = `■ POI Nasional: ${pts.length.toLocaleString('id-ID')} titik`;
+      badgeEl.style.background = '#dcfce7';
+      badgeEl.style.color = '#166534';
+      badgeEl.style.borderColor = '#86efac';
+    }
+    if (state.rows.length && state.activeTab === 'dashboard') renderActiveTab();
+  }
+
+  function parseNationalCsvText(csvText, sourceLabel) {
+    return new Promise(resolve => {
+      Papa.parse(csvText, {
+        header: true, skipEmptyLines: true,
+        complete: res => {
+          const data = res.data || [];
+          if (!data.length) { resolve(0); return; }
+          const cols = Object.keys(data[0]);
+          const latC = cols.find(c => ['lat','latitude','lintang','y'].includes(c.trim().toLowerCase())) || cols.find(c => c.toLowerCase().includes('lat'));
+          const lonC = cols.find(c => ['lon','lng','long','longitude','bujur','x'].includes(c.trim().toLowerCase())) || cols.find(c => /lon|lng|long/i.test(c));
+          const nameC = cols.find(c => /name|nama|poi|label|title/i.test(c)) || cols[0];
+          const catC = cols.find(c => /cat|kat|type|jenis|amenity|class/i.test(c));
+          const pts = [];
+          for (let i = 0; i < data.length; i++) {
+            const r = data[i];
+            const lat = parseFloat(r[latC]), lon = parseFloat(r[lonC]);
+            if (lat >= -12 && lat <= 8 && lon >= 94 && lon <= 142) {
+              pts.push({
+                lat, lon,
+                nama: String(r[nameC] || '').trim(),
+                kategori: catC ? String(r[catC] || 'POI Umum (Lainnya)').trim() : 'POI Umum (Lainnya)'
+              });
+            }
+          }
+          applyNationalPoints(pts, sourceLabel);
+          resolve(pts.length);
+        }
+      });
+    });
+  }
+
+  async function decompressGzipBlob(blob) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('Browser tidak mendukung DecompressionStream gzip.');
+    }
+    const ds = new DecompressionStream('gzip');
+    const stream = blob.stream().pipeThrough(ds);
+    return await new Response(stream).text();
+  }
+
+  function idbOpen() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open('gps_poi_cache_v1', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('files');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+  async function idbGet(key) {
+    try {
+      const db = await idbOpen();
+      return await new Promise(res => {
+        const tx = db.transaction('files', 'readonly');
+        const r = tx.objectStore('files').get(key);
+        r.onsuccess = () => res(r.result || null);
+        r.onerror = () => res(null);
+      });
+    } catch { return null; }
+  }
+  async function idbSet(key, val) {
+    try {
+      const db = await idbOpen();
+      await new Promise(res => {
+        const tx = db.transaction('files', 'readwrite');
+        tx.objectStore('files').put(val, key);
+        tx.oncomplete = () => res();
+        tx.onerror = () => res();
+      });
+    } catch {}
+  }
+
+  async function autoLoadEmbeddedNationalPoi() {
+    const natEl = document.getElementById('natStatus');
+    const badgeEl = document.getElementById('badgePoiNat');
+    try {
+      // Cek cache browser dulu (buka berikutnya langsung instan!)
+      const cached = await idbGet('poi_slim_csv_text');
+      if (cached) {
+        if (natEl) natEl.textContent = 'Memuat POI Nasional dari cache browser...';
+        await parseNationalCsvText(cached, 'cache otomatis');
+        return;
+      }
+
+      // Coba fetch ./poi_slim.csv.gz dari repo GitHub Pages yang sama
+      const resp = await fetch('./poi_slim.csv.gz', { cache: 'force-cache' });
+      if (!resp.ok) {
+        if (natEl) natEl.innerHTML = 'Belum ada <code>poi_slim.csv.gz</code> di repo (upload manual opsional).';
+        if (badgeEl) badgeEl.textContent = '■ POI Nasional: Belum tertanam';
+        return;
+      }
+      if (natEl) natEl.textContent = 'Mengekstrak poi_slim.csv.gz...';
+      if (badgeEl) badgeEl.textContent = '■ POI Nasional: Mengekstrak...';
+      const blob = await resp.blob();
+      const csvText = await decompressGzipBlob(blob);
+      await idbSet('poi_slim_csv_text', csvText);
+      await parseNationalCsvText(csvText, 'tertanam otomatis');
+    } catch (err) {
+      if (natEl) natEl.innerHTML = 'Upload <code>poi_slim.csv.gz</code> ke repo atau pilih CSV manual.';
+      if (badgeEl) badgeEl.textContent = '■ POI Nasional: Belum tertanam';
+    }
+  }
+
+  // Upload opsional CSV / CSV.GZ POI Nasional lokal (override)
+  document.getElementById('nationalFile').addEventListener('change', async e => {
     const file = e.target.files[0];
     if (!file) return;
-    document.getElementById('natStatus').textContent = 'Membaca CSV nasional...';
-    Papa.parse(file, {
-      header: true, skipEmptyLines: true,
-      complete: res => {
-        const data = res.data || [];
-        if (!data.length) return;
-        const cols = Object.keys(data[0]);
-        const latC = cols.find(c => ['lat','latitude','lintang','y'].includes(c.trim().toLowerCase())) || cols.find(c => c.toLowerCase().includes('lat'));
-        const lonC = cols.find(c => ['lon','lng','long','longitude','bujur','x'].includes(c.trim().toLowerCase())) || cols.find(c => /lon|lng|long/i.test(c));
-        const nameC = cols.find(c => /name|nama|poi|label|title/i.test(c)) || cols[0];
-        const catC = cols.find(c => /cat|kat|type|jenis|amenity|class/i.test(c));
-        const pts = [];
-        data.forEach(r => {
-          const lat = parseFloat(r[latC]), lon = parseFloat(r[lonC]);
-          if (lat >= -12 && lat <= 8 && lon >= 94 && lon <= 142) {
-            pts.push({
-              lat, lon,
-              nama: String(r[nameC] || '').trim(),
-              kategori: catC ? String(r[catC] || 'POI Umum (Lainnya)').trim() : 'POI Umum (Lainnya)'
-            });
-          }
-        });
-        state.poiNational = pts;
-        document.getElementById('natStatus').textContent = `Aktif: ${pts.length.toLocaleString('id-ID')} titik POI nasional.`;
-      }
-    });
+    document.getElementById('natStatus').textContent = 'Membaca file POI nasional...';
+    if (file.name.toLowerCase().endsWith('.gz')) {
+      const csvText = await decompressGzipBlob(file);
+      await parseNationalCsvText(csvText, 'upload .gz');
+    } else {
+      const text = await file.text();
+      await parseNationalCsvText(text, 'upload .csv');
+    }
   });
 
   // ==========================================
@@ -832,13 +996,8 @@
           matchedInt++;
           for (let cc = 1; cc <= startCol + 5; cc++) ws.getCell(r, cc).fill = yellowFill;
         } else if (state.poiNational.length) {
-          // Prioritas 2: POI Nasional (bila CSV lokal dimuat)
-          let best = null, bestD = Infinity;
-          for (let i = 0; i < state.poiNational.length; i++) {
-            const p = state.poiNational[i];
-            const d = haversineMeters(ll.lat, ll.lon, p.lat, p.lon);
-            if (d < bestD) { bestD = d; best = p; }
-          }
+          // Prioritas 2: POI Nasional (pencarian cepat via spatial grid)
+          const { best, bestD } = findNearestNationalPoi(ll.lat, ll.lon);
           if (best && (maxNatRad === 0 || bestD <= maxNatRad)) {
             poiName = best.nama || 'POI Umum';
             poiKat = best.kategori || 'POI Umum (Lainnya)';
@@ -1151,7 +1310,7 @@
     const topKat = an.byKat[0] ? `<b>${esc(an.byKat[0].key)}</b> (${an.byKat[0].cnt} kejadian, ${an.byKat[0].sum.toFixed(1)} menit)` : '-';
     const topPoi = an.byPoi[0] ? `<b>${esc(an.byPoi[0].poi)}</b> [${esc(an.byPoi[0].kat)}] (${an.byPoi[0].cnt} kejadian, ${an.byPoi[0].sum.toFixed(1)} menit)` : '-';
     const missingNatBanner = !state.poiNational.length
-      ? `<div class="note-box warn"><b>⚠️ CSV POI Nasional belum dimuat:</b> Saat ini hanya <b>POI Internal Spreadsheet</b> yang dicocokkan (${an.intCnt} / ${an.total} baris). Agar ${an.total - an.intCnt} baris sisanya terpetakan ke <b>POI Indonesia (Umum)</b> dan hasilnya <b>100% sama seperti Streamlit</b>, upload file <code>poi_indonesia_all.csv</code> pada kotak <b>POI Nasional CSV (Opsional)</b> di sidebar kiri.</div>`
+      ? `<div class="note-box warn"><b>⚠️ CSV POI Nasional belum dimuat:</b> Saat ini hanya <b>POI Internal Spreadsheet</b> yang dicocokkan (${an.intCnt} / ${an.total} baris). Agar ${an.total - an.intCnt} baris sisanya terpetakan ke <b>POI Indonesia (Umum)</b> dan hasilnya <b>100% sama seperti Streamlit</b>, taruh file <code>poi_slim.csv.gz</code> (hasil skrip <code>compress_poi.py</code>) di folder repo yang sama dengan <code>index.html</code> agar otomatis tertanam, atau upload manual di sidebar kiri.</div>`
       : '';
 
     box.innerHTML = `
@@ -1474,6 +1633,7 @@
   // Start
   renderActiveTab();
   loadInternalPoi();
+  autoLoadEmbeddedNationalPoi();
 </script>
 </body>
 </html>
