@@ -1,0 +1,1317 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GPS → POI &amp; Behavior Driver Analysis</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --border: #cbd5e1;
+      --border-soft: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #1e3a8a;
+      --primary-hover: #1d4ed8;
+      --yellow-bg: #fef08a;
+      --yellow-tx: #713f12;
+      --green-bg: #bbf7d0;
+      --green-tx: #14532d;
+      --red-bg: #fee2e2;
+      --red-tx: #991b1b;
+      --blue-bg: #bae6fd;
+      --blue-tx: #0c4a6e;
+      --sidebar-w: 255px;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+
+    .app-shell { display: flex; min-height: 100vh; width: 100%; }
+
+    /* SIDEBAR */
+    .sidebar {
+      width: var(--sidebar-w);
+      min-width: var(--sidebar-w);
+      background: #ffffff;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 16px 12px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 6px 14px;
+      border-bottom: 1px solid var(--border-soft);
+      margin-bottom: 14px;
+    }
+    .brand-icon {
+      width: 36px; height: 36px; border-radius: 9px;
+      background: #eff6ff; border: 1px solid #bfdbfe;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 18px; flex-shrink: 0;
+    }
+    .brand-title { font-size: 14px; font-weight: 800; color: var(--primary); margin: 0; }
+    .brand-sub { font-size: 11px; color: var(--muted); margin: 1px 0 0; }
+
+    .nav-label {
+      font-size: 10px; font-weight: 700; letter-spacing: 0.06em;
+      color: #64748b; text-transform: uppercase; padding: 0 8px 6px;
+    }
+    .nav-btn {
+      width: 100%; text-align: left;
+      background: #f8fafc; border: 1px solid var(--border-soft);
+      color: #334155; border-radius: 8px; padding: 9px 11px; margin-bottom: 6px;
+      font-size: 12.5px; font-weight: 600; cursor: pointer;
+      display: flex; align-items: center; gap: 8px; transition: all 0.14s ease;
+    }
+    .nav-btn:hover { background: #eff6ff; border-color: #93c5fd; color: var(--primary); }
+    .nav-btn.active { background: var(--primary); border-color: var(--primary); color: #ffffff; }
+
+    .sidebar-section {
+      margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-soft);
+    }
+    .sidebar-section details summary {
+      font-size: 12px; font-weight: 700; color: #334155; cursor: pointer;
+      padding: 4px 2px; list-style: none;
+    }
+    .sidebar-section details summary::before { content: "▸ "; color: var(--primary); }
+    .sidebar-section details[open] summary::before { content: "▾ "; }
+    .side-field { margin-top: 8px; }
+    .side-field label {
+      display: block; font-size: 11px; font-weight: 600; color: var(--muted); margin-bottom: 3px;
+    }
+    .side-field input[type="text"],
+    .side-field input[type="number"] {
+      width: 100%; padding: 6px 8px; border: 1px solid var(--border);
+      border-radius: 6px; font-size: 11.5px; background: #ffffff; color: var(--text);
+    }
+    .sidebar-foot {
+      margin-top: auto; padding-top: 12px; font-size: 10.5px; color: #64748b;
+      border-top: 1px solid var(--border-soft);
+    }
+
+    /* MAIN */
+    .main { flex: 1; min-width: 0; padding: 14px 18px 28px; }
+
+    .cr-header {
+      background: var(--card); border: 1px solid var(--border-soft);
+      border-left: 5px solid var(--primary); border-radius: 10px;
+      padding: 12px 18px; margin-bottom: 10px;
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 10px;
+    }
+    .cr-title { font-size: 17px; font-weight: 800; color: var(--text); margin: 0; }
+    .cr-title span { font-size: 12.5px; font-weight: 500; color: #64748b; }
+    .legend-row { display: flex; gap: 7px; flex-wrap: wrap; }
+    .leg {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700;
+    }
+    .leg-int  { background: var(--yellow-bg); color: var(--yellow-tx); border: 1px solid #facc15; }
+    .leg-high { background: var(--red-bg);    color: var(--red-tx);    border: 1px solid #fca5a5; }
+    .leg-ok   { background: var(--green-bg);  color: var(--green-tx);  border: 1px solid #4ade80; }
+
+    /* UPLOAD BAR */
+    .upload-box {
+      background: #ffffff;
+      border: 2px dashed #60a5fa;
+      border-radius: 10px;
+      padding: 16px 20px;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      transition: background 0.15s ease;
+    }
+    .upload-box.drag { background: #eff6ff; border-color: var(--primary); }
+    .upload-info b { font-size: 13.5px; color: var(--primary); }
+    .upload-info p { margin: 2px 0 0; font-size: 11.5px; color: var(--muted); }
+    .upload-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+    /* FILTER BAR */
+    .filter-bar {
+      background: var(--card); border: 1px solid var(--border-soft); border-radius: 10px;
+      padding: 10px 14px; margin-bottom: 10px;
+      display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px;
+    }
+    .f-group { display: flex; flex-direction: column; gap: 3px; }
+    .f-group label {
+      font-size: 10.5px; font-weight: 700; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .f-group select, .f-group input {
+      height: 33px; padding: 0 10px; border: 1px solid var(--border);
+      border-radius: 7px; background: #ffffff; color: var(--text);
+      font-size: 12.5px; min-width: 145px;
+    }
+    .f-group.search input { min-width: 210px; }
+
+    .btn {
+      height: 33px; padding: 0 14px; border-radius: 7px;
+      font-size: 12.5px; font-weight: 700; cursor: pointer;
+      border: 1px solid transparent; display: inline-flex; align-items: center; gap: 6px;
+      white-space: nowrap;
+    }
+    .btn-primary { background: var(--primary); color: #ffffff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-excel { background: #15803d; color: #ffffff; }
+    .btn-excel:hover { background: #166534; }
+    .btn-pdf { background: #dc2626; color: #ffffff; }
+    .btn-pdf:hover { background: #b91c1c; }
+    .btn-outline { background: #ffffff; color: #334155; border-color: var(--border); }
+    .btn-outline:hover { background: #f8fafc; }
+    .btn-sm { height: 30px; padding: 0 11px; font-size: 11.5px; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    /* KPI ROW */
+    .kpi-row {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px; margin-bottom: 10px;
+    }
+    .kpi-card {
+      background: var(--card); border: 1px solid var(--border-soft);
+      border-top: 3px solid var(--primary); border-radius: 10px; padding: 11px 14px;
+    }
+    .kpi-card.yellow { border-top-color: #eab308; }
+    .kpi-card.indigo { border-top-color: #6366f1; }
+    .kpi-card.red    { border-top-color: #dc2626; }
+    .kpi-label {
+      font-size: 10.5px; font-weight: 700; color: #64748b;
+      text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 4px;
+    }
+    .kpi-val {
+      font-size: 21px; font-weight: 800; color: var(--text);
+      font-variant-numeric: tabular-nums; line-height: 1.15; margin-bottom: 3px;
+    }
+    .kpi-sub { font-size: 11px; color: #64748b; }
+
+    /* PROGRESS BAR */
+    .match-wrap {
+      background: #ffffff; border: 1px solid var(--border-soft);
+      border-radius: 10px; padding: 10px 14px; margin-bottom: 12px;
+    }
+    .match-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 5px; }
+    .bar-bg { width: 100%; height: 9px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #eab308 0%, #16a34a 100%); border-radius: 999px; transition: width 0.3s ease; }
+
+    /* CARDS & GRIDS */
+    .sec-box {
+      background: var(--card); border: 1px solid var(--border-soft);
+      border-radius: 10px; padding: 14px 16px; margin-bottom: 12px;
+    }
+    .sec-head {
+      display: flex; justify-content: space-between; align-items: flex-start;
+      flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+    }
+    .sec-title { font-size: 14px; font-weight: 800; color: var(--text); margin: 0; }
+    .sec-sub { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+
+    .note-box {
+      background: #f8fafc; border: 1px solid var(--border);
+      border-left: 4px solid var(--primary); border-radius: 8px;
+      padding: 10px 14px; margin-bottom: 12px; font-size: 12.5px; color: #1e293b; line-height: 1.55;
+    }
+    .note-box.warn { background: #fffbeb; border-color: #fcd34d; border-left-color: #d97706; color: #78350f; }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+    .chart-card {
+      background: #ffffff; border: 1px solid var(--border-soft);
+      border-radius: 10px; padding: 12px 14px;
+    }
+    .chart-title { font-size: 13px; font-weight: 700; color: var(--text); margin: 0 0 8px; }
+    .chart-wrap { position: relative; width: 100%; height: 290px; }
+
+    /* TABLES */
+    .tbl-wrap {
+      width: 100%; overflow: auto; max-height: 540px;
+      border: 1px solid var(--border); border-radius: 8px; background: #ffffff;
+    }
+    table.cr-table {
+      width: 100%; border-collapse: separate; border-spacing: 0;
+      font-size: 12px; font-variant-numeric: tabular-nums;
+      white-space: nowrap; background: #ffffff; color: var(--text);
+    }
+    table.cr-table th {
+      background: #f1f5f9; color: #1e293b; font-weight: 700;
+      padding: 8px 9px; text-align: left;
+      border-bottom: 2px solid var(--border); border-right: 1px solid var(--border-soft);
+      position: sticky; top: 0; z-index: 2;
+    }
+    table.cr-table th.num, table.cr-table td.num { text-align: right; }
+    table.cr-table th.ctr, table.cr-table td.ctr { text-align: center; }
+    table.cr-table td {
+      padding: 7px 9px; border-bottom: 1px solid var(--border-soft); border-right: 1px solid var(--border-soft);
+    }
+    table.cr-table tr:nth-child(even) td { background: #f8fafc; }
+    table.cr-table tr.row-internal td { background: var(--yellow-bg) !important; color: #422006; }
+    table.cr-table tr:hover td { filter: brightness(0.97); }
+    table.cr-table th.freeze-col {
+      position: sticky; left: 0; z-index: 4; background: #e2e8f0; border-right: 2px solid #94a3b8;
+    }
+    table.cr-table td.freeze-col {
+      position: sticky; left: 0; z-index: 1; background: #ffffff; border-right: 2px solid #94a3b8; font-weight: 700;
+    }
+    table.cr-table tr.row-internal td.freeze-col { background: var(--yellow-bg) !important; }
+
+    .r-pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+    .r-high { background: var(--red-bg); color: var(--red-tx); border: 1px solid #fca5a5; }
+    .r-med  { background: var(--yellow-bg); color: var(--yellow-tx); border: 1px solid #facc15; }
+    .r-low  { background: var(--green-bg); color: var(--green-tx); border: 1px solid #4ade80; }
+
+    #mapEl { width: 100%; height: 540px; border-radius: 8px; border: 1px solid var(--border); }
+    .empty-state {
+      background: #ffffff; border: 1px solid var(--border-soft); border-radius: 10px;
+      padding: 46px 20px; text-align: center; color: var(--muted);
+    }
+    .empty-state h3 { margin: 0 0 6px; color: var(--text); font-size: 16px; }
+    .hidden { display: none !important; }
+
+    @media (max-width: 1100px) {
+      .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 820px) {
+      .app-shell { flex-direction: column; }
+      .sidebar { width: 100%; min-width: 0; height: auto; position: static; border-right: none; border-bottom: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">📍</div>
+        <div>
+          <p class="brand-title">GPS → POI Analysis</p>
+          <p class="brand-sub">Behavior Driver &amp; Audit</p>
+        </div>
+      </div>
+
+      <div class="nav-label">Menu Analisa</div>
+      <button class="nav-btn active" data-tab="dashboard">📊 Dashboard &amp; Grafik</button>
+      <button class="nav-btn" data-tab="table">📋 Pratinjau Tabel Data</button>
+      <button class="nav-btn" data-tab="map">🗺️ Peta Titik GPS</button>
+      <button class="nav-btn" data-tab="poi">📌 Status POI Spreadsheet</button>
+
+      <div class="sidebar-section">
+        <details open>
+          <summary>Sumber POI Internal (Live)</summary>
+          <div class="side-field">
+            <label for="poiCsvUrl">URL Published CSV POI</label>
+            <input type="text" id="poiCsvUrl" value="https://docs.google.com/spreadsheets/d/e/2PACX-1vSZuQS_ZCM1vq6Lyebs5be14bNRoNUnRlac9A38EyLjTNn9Ecl816SY_HT7Yx_9zVvw-RQFiw-1yySS/pub?gid=0&single=true&output=csv" />
+          </div>
+          <div class="side-field">
+            <label for="defaultRad">Radius Default (meter)</label>
+            <input type="number" id="defaultRad" value="500" min="50" max="10000" step="50" />
+          </div>
+          <div style="margin-top:8px;">
+            <button class="btn btn-primary btn-sm" style="width:100%;" id="btnReloadPoi">↻ Refresh POI Sheets</button>
+          </div>
+        </details>
+      </div>
+
+      <div class="sidebar-section">
+        <details>
+          <summary>POI Umum Nasional (Opsional)</summary>
+          <div class="side-field">
+            <label for="nationalFile">Upload CSV POI Lokal (opsional)</label>
+            <input type="file" id="nationalFile" accept=".csv" style="font-size:11px;width:100%;" />
+          </div>
+          <div class="side-field">
+            <label for="maxNatRad">Batas Radius Umum (m, 0 = terdekat)</label>
+            <input type="number" id="maxNatRad" value="0" min="0" max="50000" step="100" />
+          </div>
+          <p id="natStatus" style="font-size:11px;color:#64748b;margin:6px 0 0;">Belum dimuat (opsional).</p>
+        </details>
+      </div>
+
+      <div class="sidebar-foot">
+        Terpisah dari Apps Script &amp; Dashboard BBM. Semua file Excel diproses 100% di browser.
+      </div>
+    </aside>
+
+    <!-- MAIN -->
+    <main class="main">
+      <div class="cr-header">
+        <p class="cr-title">📍 GPS → POI &amp; Behavior Driver <span>— Prioritas POI Spreadsheet + Highlight Kuning</span></p>
+        <div class="legend-row">
+          <span class="leg leg-int" id="badgePoiInt">■ POI Internal: Memuat...</span>
+          <span class="leg leg-high">■ Risiko Tinggi (&gt;30 mnt)</span>
+          <span class="leg leg-ok">■ Ringan (&lt;20 mnt)</span>
+        </div>
+      </div>
+
+      <!-- UPLOAD EXCEL GPS -->
+      <div class="upload-box" id="dropZone">
+        <div class="upload-info">
+          <b>1. Upload File Excel GPS (.xlsx)</b>
+          <p>Otomatis membaca hyperlink <b>Google Maps / StreetView</b>, mengisi <b>LONGLAT</b>, mencocokkan <b>POI Internal Spreadsheet</b> (baris paling atas = prioritas #1), dan menandai kuning.</p>
+        </div>
+        <div class="upload-actions">
+          <input type="file" id="excelInput" accept=".xlsx" class="hidden" />
+          <button class="btn btn-primary" id="btnChooseExcel">📂 Pilih File .xlsx</button>
+          <button class="btn btn-excel" id="btnDlExcel" disabled>⬇ Download Excel Hasil</button>
+          <button class="btn btn-pdf" id="btnDlPdf" disabled>📄 Download Laporan PDF</button>
+        </div>
+      </div>
+
+      <!-- FILTER BAR (muncul setelah file diproses) -->
+      <div class="filter-bar hidden" id="filterBar">
+        <div class="f-group">
+          <label for="fArea">Area</label>
+          <select id="fArea"><option value="">Semua Area</option></select>
+        </div>
+        <div class="f-group">
+          <label for="fKat">Kategori POI</label>
+          <select id="fKat"><option value="">Semua Kategori</option></select>
+        </div>
+        <div class="f-group">
+          <label for="fSrc">Sumber POI</label>
+          <select id="fSrc">
+            <option value="">Semua Sumber</option>
+            <option value="POI Internal">POI Internal</option>
+            <option value="POI Indonesia (Umum)">POI Indonesia (Umum)</option>
+            <option value="Belum Terpetakan">Belum Terpetakan / Di luar radius</option>
+          </select>
+        </div>
+        <div class="f-group">
+          <label for="fRisk">Tingkat Risiko</label>
+          <select id="fRisk">
+            <option value="">Semua Risiko</option>
+            <option value="Tinggi (>30 mnt)">Tinggi (&gt;30 mnt)</option>
+            <option value="Sedang (20-30 mnt)">Sedang (20-30 mnt)</option>
+            <option value="Ringan (<20 mnt)">Ringan (&lt;20 mnt)</option>
+          </select>
+        </div>
+        <div class="f-group search">
+          <label for="fSearch">Cari Kata Kunci</label>
+          <input type="text" id="fSearch" placeholder="Nama POI, Area, Nopol, Alert..." />
+        </div>
+        <button class="btn btn-outline" id="btnReset">Reset Filter</button>
+      </div>
+
+      <!-- KPI -->
+      <div class="kpi-row hidden" id="kpiRow">
+        <div class="kpi-card">
+          <div class="kpi-label">Total Kejadian</div>
+          <div class="kpi-val" id="kTotal">0</div>
+          <div class="kpi-sub" id="kTotalSub">-</div>
+        </div>
+        <div class="kpi-card yellow">
+          <div class="kpi-label">Cocok POI Internal</div>
+          <div class="kpi-val" style="color:#b45309;" id="kInt">0</div>
+          <div class="kpi-sub" id="kIntSub">Ditandai kuning di Excel</div>
+        </div>
+        <div class="kpi-card indigo">
+          <div class="kpi-label">Total Durasi Alert</div>
+          <div class="kpi-val" style="color:#4338ca;" id="kDur">0 mnt</div>
+          <div class="kpi-sub" id="kDurSub">-</div>
+        </div>
+        <div class="kpi-card red">
+          <div class="kpi-label">Risiko Tinggi (&gt;30 mnt)</div>
+          <div class="kpi-val" style="color:#b91c1c;" id="kHigh">0</div>
+          <div class="kpi-sub" id="kHighSub">-</div>
+        </div>
+      </div>
+
+      <div class="match-wrap hidden" id="matchWrap">
+        <div class="match-head">
+          <span><b>Tingkat Keberhasilan Pemetaan POI</b></span>
+          <span id="matchText">-</span>
+        </div>
+        <div class="bar-bg"><div class="bar-fill" id="matchFill" style="width:0%"></div></div>
+      </div>
+
+      <div id="contentArea"></div>
+    </main>
+  </div>
+
+<script>
+  const state = {
+    activeTab: 'dashboard',
+    poiInternal: [],
+    poiFailed: [],
+    poiTotalRows: 0,
+    poiNational: [], // opsional bila user upload CSV nasional lokal
+    rawFileName: '',
+    headers: [],
+    rows: [],         // semua baris hasil proses
+    filteredRows: [], // hasil filter aktif
+    workbookBytes: null, // untuk download Excel hasil
+    analytics: null,
+    charts: {},
+    map: null,
+    mapLayer: null
+  };
+
+  function esc(s) {
+    return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+  function fmtNum(v, dec=0) {
+    if (!isFinite(v)) return '-';
+    return Number(v).toLocaleString('id-ID', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+  }
+  function destroyCharts() {
+    Object.values(state.charts).forEach(c => { try { c.destroy(); } catch(e){} });
+    state.charts = {};
+  }
+
+  // ==========================================
+  // PARSER KOORDINAT, DMS & DURASI (IDENTIK app.py)
+  // ==========================================
+  function extractLatLon(val) {
+    if (val === null || val === undefined) return null;
+    let s = String(val).trim();
+    if (!s || s.toLowerCase() === 'nan') return null;
+    try { s = decodeURIComponent(decodeURIComponent(s)); } catch(e) {
+      try { s = decodeURIComponent(s); } catch(_) {}
+    }
+
+    const patterns = [
+      /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,
+      /@(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/,
+      /[?&](?:query|q|viewpoint|ll|sll|center|destination)=(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/i,
+      /\/search\/(-?\d+\.\d+)\s*,\s*\+?(-?\d+\.\d+)/i,
+      /^(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)$/
+    ];
+    for (const pat of patterns) {
+      const m = s.match(pat);
+      if (m) {
+        const lat = parseFloat(m[1]), lon = parseFloat(m[2]);
+        if (lat >= -12 && lat <= 8 && lon >= 94 && lon <= 142) return { lat, lon };
+      }
+    }
+
+    // Format DMS
+    const dms = s.match(/(\d{1,3})\s*[°º]\s*(\d{1,2})\s*['’′]\s*(\d{1,2}(?:\.\d+)?)\s*["”″]?\s*([NSns])[\s,;]+(\d{1,3})\s*[°º]\s*(\d{1,2})\s*['’′]\s*(\d{1,2}(?:\.\d+)?)\s*["”″]?\s*([EWew])/);
+    if (dms) {
+      let lat = parseInt(dms[1],10) + parseInt(dms[2],10)/60 + parseFloat(dms[3])/3600;
+      if (dms[4].toUpperCase() === 'S') lat = -lat;
+      let lon = parseInt(dms[5],10) + parseInt(dms[6],10)/60 + parseFloat(dms[7])/3600;
+      if (dms[8].toUpperCase() === 'W') lon = -lon;
+      if (lat >= -12 && lat <= 8 && lon >= 94 && lon <= 142) return { lat, lon };
+    }
+    return null;
+  }
+
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = d => d * Math.PI / 180;
+    const p1 = toRad(lat1), p2 = toRad(lat2);
+    const dp = p2 - p1, dl = toRad(lon2 - lon1);
+    const a = Math.sin(dp/2)**2 + Math.cos(p1)*Math.cos(p2)*Math.sin(dl/2)**2;
+    return 2 * R * Math.asin(Math.sqrt(Math.min(1, Math.max(0, a))));
+  }
+
+  function parseDurationMinutes(val) {
+    if (val === null || val === undefined) return NaN;
+    if (typeof val === 'number') return isFinite(val) ? val : NaN;
+    const s = String(val).trim().toLowerCase();
+    if (!s || s === 'nan') return NaN;
+    if (/[dhjms]/.test(s)) {
+      let sec = 0, matched = false;
+      [['d',86400],['h',3600],['j',3600],['m',60],['s',1]].forEach(([u,mult]) => {
+        const m = s.match(new RegExp(`(\\d+(?:\\.\\d+)?)\\s*${u}`));
+        if (m) { sec += parseFloat(m[1]) * mult; matched = true; }
+      });
+      if (matched) return Math.round((sec / 60) * 100) / 100;
+    }
+    if (s.includes(':')) {
+      const p = s.split(':').map(Number);
+      if (p.every(isFinite)) {
+        if (p.length === 3) return Math.round((p[0]*60 + p[1] + p[2]/60) * 100) / 100;
+        if (p.length === 2) return Math.round((p[0] + p[1]/60) * 100) / 100;
+      }
+    }
+    const n = parseFloat(s.replace(',', '.'));
+    return isFinite(n) ? n : NaN;
+  }
+
+  function classifyRisk(min) {
+    if (!isFinite(min)) return 'Tidak Diketahui';
+    if (min >= 30) return 'Tinggi (>30 mnt)';
+    if (min >= 20) return 'Sedang (20-30 mnt)';
+    return 'Ringan (<20 mnt)';
+  }
+
+  function getShift(hour) {
+    if (!isFinite(hour)) return 'Tidak Diketahui';
+    const h = Math.floor(hour);
+    if (h < 6) return 'Dini Hari (00-06)';
+    if (h < 12) return 'Pagi (06-12)';
+    if (h < 18) return 'Siang/Sore (12-18)';
+    return 'Malam (18-24)';
+  }
+
+  function extractHour(val) {
+    if (!val) return NaN;
+    if (val instanceof Date && !isNaN(val.getTime())) return val.getHours();
+    const s = String(val).trim();
+    const m = s.match(/(\d{1,2}):(\d{2})/);
+    if (m) {
+      const h = parseInt(m[1], 10);
+      if (h >= 0 && h <= 23) return h;
+    }
+    const dt = new Date(s);
+    return isNaN(dt.getTime()) ? NaN : dt.getHours();
+  }
+
+  // ==========================================
+  // LOAD POI INTERNAL DARI GOOGLE SHEETS (CSV)
+  // ==========================================
+  function loadInternalPoi() {
+    const url = document.getElementById('poiCsvUrl').value.trim();
+    const defRad = parseFloat(document.getElementById('defaultRad').value) || 500;
+    document.getElementById('badgePoiInt').textContent = '■ POI Internal: Memuat...';
+
+    Papa.parse(url, {
+      download: true, header: true, skipEmptyLines: true,
+      complete: res => {
+        const raw = res.data || [];
+        if (!raw.length) {
+          state.poiInternal = []; state.poiFailed = []; state.poiTotalRows = 0;
+          document.getElementById('badgePoiInt').textContent = '■ POI Internal: 0 data';
+          return;
+        }
+        const cols = Object.keys(raw[0]);
+        const findCol = keys => cols.find(c => keys.some(k => c.toLowerCase().includes(k)));
+        const nameCol = findCol(['nama poi baru','nama poi','nama area','nama','poi','area']) || cols[0];
+        const coordCol = findCol(['longlat','latlong','koordinat']);
+        const linkCol = findCol(['titik google maps','google maps','link maps','link','gmap','map','url']);
+        const catCol = findCol(['kategori','category','kat','jenis','type']);
+        const radCol = findCol(['radius']);
+
+        const list = [];
+        const failed = [];
+        let total = 0;
+        raw.forEach(r => {
+          const nm = String(r[nameCol] || '').trim();
+          if (!nm || nm.toLowerCase() === 'nan') return;
+          total++;
+          let ll = coordCol ? extractLatLon(r[coordCol]) : null;
+          const rawLink = linkCol ? String(r[linkCol] || '').trim() : '';
+          if (!ll && rawLink) ll = extractLatLon(rawLink);
+          const kat = (catCol && r[catCol] && String(r[catCol]).trim()) ? String(r[catCol]).trim() : 'POI Internal';
+          let rad = defRad;
+          if (radCol && r[radCol]) {
+            const rv = parseFloat(String(r[radCol]).replace(',', '.'));
+            if (isFinite(rv) && rv > 0) rad = rv;
+          }
+          if (ll) list.push({ nama: nm, lat: ll.lat, lon: ll.lon, kategori: kat, radius: rad });
+          else failed.push({ nama: nm, link: rawLink || '(Kosong)' });
+        });
+
+        state.poiInternal = list;
+        state.poiFailed = failed;
+        state.poiTotalRows = total;
+        document.getElementById('badgePoiInt').textContent = `■ POI Internal: ${list.length} / ${total} aktif`;
+        if (state.activeTab === 'poi' || !state.rows.length) renderActiveTab();
+      },
+      error: () => {
+        document.getElementById('badgePoiInt').textContent = '■ POI Internal: Gagal memuat';
+      }
+    });
+  }
+
+  // Upload opsional CSV POI Nasional lokal
+  document.getElementById('nationalFile').addEventListener('change', e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    document.getElementById('natStatus').textContent = 'Membaca CSV nasional...';
+    Papa.parse(file, {
+      header: true, skipEmptyLines: true,
+      complete: res => {
+        const data = res.data || [];
+        if (!data.length) return;
+        const cols = Object.keys(data[0]);
+        const latC = cols.find(c => ['lat','latitude','lintang','y'].includes(c.trim().toLowerCase())) || cols.find(c => c.toLowerCase().includes('lat'));
+        const lonC = cols.find(c => ['lon','lng','long','longitude','bujur','x'].includes(c.trim().toLowerCase())) || cols.find(c => /lon|lng|long/i.test(c));
+        const nameC = cols.find(c => /name|nama|poi|label|title/i.test(c)) || cols[0];
+        const catC = cols.find(c => /cat|kat|type|jenis|amenity|class/i.test(c));
+        const pts = [];
+        data.forEach(r => {
+          const lat = parseFloat(r[latC]), lon = parseFloat(r[lonC]);
+          if (lat >= -12 && lat <= 8 && lon >= 94 && lon <= 142) {
+            pts.push({
+              lat, lon,
+              nama: String(r[nameC] || '').trim(),
+              kategori: catC ? String(r[catC] || 'POI Umum (Lainnya)').trim() : 'POI Umum (Lainnya)'
+            });
+          }
+        });
+        state.poiNational = pts;
+        document.getElementById('natStatus').textContent = `Aktif: ${pts.length.toLocaleString('id-ID')} titik POI nasional.`;
+      }
+    });
+  });
+
+  // ==========================================
+  // PROSES FILE EXCEL (.xlsx) DENGAN ExcelJS
+  // (Membaca hyperlink + menulis highlight kuning!)
+  // ==========================================
+  async function processExcelFile(file) {
+    state.rawFileName = file.name;
+    document.getElementById('contentArea').innerHTML = '<div class="empty-state"><h3>⏳ Memproses file Excel...</h3><p>Membaca hyperlink Google Maps/StreetView, mencocokkan POI Internal, dan menyiapkan grafik.</p></div>';
+
+    const buf = await file.arrayBuffer();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const ws = wb.worksheets[0];
+
+    const headerRow = ws.getRow(1);
+    const hMap = {};
+    const origHeaders = [];
+    for (let c = 1; c <= ws.columnCount; c++) {
+      const v = headerRow.getCell(c).value;
+      const name = v && typeof v === 'object' && v.text ? String(v.text).trim() : String(v ?? '').trim();
+      origHeaders.push(name);
+      if (name) hMap[name.toLowerCase()] = c;
+    }
+
+    let longlatCol = hMap['longlat'] || hMap['latlong'] || hMap['koordinat'];
+    const gmapCol = hMap['google maps'] || hMap['gmap'] || hMap['google map'];
+    const svCol = hMap['streetview'] || hMap['street view'];
+    const durCol = hMap['duration'] || hMap['durasi'];
+    const areaCol = hMap['area'];
+    const alertCol = hMap['alert'];
+    const timeCol = hMap['device time'] || hMap['waktu'] || hMap['time'] || hMap['tanggal'];
+
+    if (!longlatCol) {
+      longlatCol = ws.columnCount + 1;
+      ws.getCell(1, longlatCol).value = 'LONGLAT';
+      origHeaders.push('LONGLAT');
+    }
+
+    const startCol = Math.max(ws.columnCount, origHeaders.length) + 1;
+    ws.getCell(1, startCol).value = 'POI Terdekat';
+    ws.getCell(1, startCol + 1).value = 'Kategori POI';
+    ws.getCell(1, startCol + 2).value = 'Jarak (meter)';
+    ws.getCell(1, startCol + 3).value = 'Sumber POI';
+    ws.getCell(1, startCol + 4).value = 'Durasi (Menit)';
+    ws.getCell(1, startCol + 5).value = 'Tingkat Risiko';
+
+    const maxNatRad = parseFloat(document.getElementById('maxNatRad').value) || 0;
+    const yellowFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF08A' } };
+
+    const getCellStr = cell => {
+      if (!cell || cell.value === null || cell.value === undefined) return '';
+      if (cell.value instanceof Date) {
+        const y = cell.value.getFullYear();
+        const mo = String(cell.value.getMonth()+1).padStart(2,'0');
+        const d = String(cell.value.getDate()).padStart(2,'0');
+        const hh = String(cell.value.getHours()).padStart(2,'0');
+        const mm = String(cell.value.getMinutes()).padStart(2,'0');
+        return `${y}-${mo}-${d} ${hh}:${mm}`;
+      }
+      if (typeof cell.value === 'object') {
+        if (cell.value.hyperlink) return String(cell.value.hyperlink);
+        if (cell.value.text) return String(cell.value.text);
+        if (cell.value.result !== undefined) return String(cell.value.result);
+      }
+      return String(cell.value).trim();
+    };
+    const getCellLink = cell => {
+      if (!cell) return '';
+      if (cell.value && typeof cell.value === 'object' && cell.value.hyperlink) return String(cell.value.hyperlink);
+      return getCellStr(cell);
+    };
+
+    const rowsOut = [];
+    let filledFromLink = 0, matchedInt = 0, matchedUmum = 0, missingCoord = 0;
+
+    for (let r = 2; r <= ws.rowCount; r++) {
+      const row = ws.getRow(r);
+      // Skip totally empty rows
+      let hasAny = false;
+      for (let c = 1; c < startCol; c++) { if (getCellStr(row.getCell(c))) { hasAny = true; break; } }
+      if (!hasAny) continue;
+
+      const durRaw = durCol ? row.getCell(durCol).value : null;
+      const durMin = parseDurationMinutes(typeof durRaw === 'object' && durRaw?.result !== undefined ? durRaw.result : durRaw);
+      const risk = classifyRisk(durMin);
+      ws.getCell(r, startCol + 4).value = isFinite(durMin) ? Math.round(durMin * 10) / 10 : null;
+      ws.getCell(r, startCol + 5).value = risk;
+
+      let ll = extractLatLon(getCellStr(row.getCell(longlatCol)));
+      if (!ll && gmapCol) {
+        ll = extractLatLon(getCellLink(row.getCell(gmapCol)));
+        if (ll) filledFromLink++;
+      }
+      if (!ll && svCol) {
+        ll = extractLatLon(getCellLink(row.getCell(svCol)));
+        if (ll) filledFromLink++;
+      }
+
+      let poiName = '-', poiKat = '-', jarak = null, sumber = 'Belum Terpetakan';
+      if (ll) {
+        ws.getCell(r, longlatCol).value = `${ll.lat.toFixed(6)},${ll.lon.toFixed(6)}`;
+
+        // Prioritas 1: POI Internal Spreadsheet (baris paling atas = prioritas #1!)
+        let hitInt = null, hitDist = Infinity;
+        for (let i = 0; i < state.poiInternal.length; i++) {
+          const p = state.poiInternal[i];
+          const d = haversineMeters(ll.lat, ll.lon, p.lat, p.lon);
+          if (d <= p.radius) { hitInt = p; hitDist = d; break; }
+        }
+
+        if (hitInt) {
+          poiName = hitInt.nama;
+          poiKat = hitInt.kategori;
+          jarak = Math.round(hitDist * 10) / 10;
+          sumber = 'POI Internal';
+          matchedInt++;
+          for (let cc = 1; cc <= startCol + 5; cc++) ws.getCell(r, cc).fill = yellowFill;
+        } else if (state.poiNational.length) {
+          // Prioritas 2: POI Nasional (bila CSV lokal dimuat)
+          let best = null, bestD = Infinity;
+          for (let i = 0; i < state.poiNational.length; i++) {
+            const p = state.poiNational[i];
+            const d = haversineMeters(ll.lat, ll.lon, p.lat, p.lon);
+            if (d < bestD) { bestD = d; best = p; }
+          }
+          if (best && (maxNatRad === 0 || bestD <= maxNatRad)) {
+            poiName = best.nama || 'POI Umum';
+            poiKat = best.kategori || 'POI Umum (Lainnya)';
+            jarak = Math.round(bestD * 10) / 10;
+            sumber = 'POI Indonesia (Umum)';
+            matchedUmum++;
+          } else {
+            poiName = 'Di luar radius';
+            poiKat = 'Di luar radius';
+            jarak = isFinite(bestD) ? Math.round(bestD * 10) / 10 : null;
+            sumber = 'Di luar radius';
+          }
+        } else {
+          poiName = 'Di luar radius POI Internal';
+          poiKat = 'Di luar POI Internal';
+          sumber = 'Belum Terpetakan';
+        }
+      } else {
+        missingCoord++;
+      }
+
+      ws.getCell(r, startCol).value = poiName;
+      ws.getCell(r, startCol + 1).value = poiKat;
+      ws.getCell(r, startCol + 2).value = jarak;
+      ws.getCell(r, startCol + 3).value = sumber;
+
+      const timeRaw = timeCol ? row.getCell(timeCol).value : null;
+      const timeStr = timeCol ? getCellStr(row.getCell(timeCol)) : '';
+      const hour = extractHour(timeRaw);
+
+      rowsOut.push({
+        no: rowsOut.length + 1,
+        area: areaCol ? (getCellStr(row.getCell(areaCol)) || '(Kosong)') : '(Kosong)',
+        alert: alertCol ? (getCellStr(row.getCell(alertCol)) || '(Kosong)') : '(Kosong)',
+        waktu: timeStr,
+        hour,
+        shift: getShift(hour),
+        durMin: isFinite(durMin) ? Math.round(durMin * 10) / 10 : NaN,
+        risk,
+        lat: ll ? ll.lat : NaN,
+        lon: ll ? ll.lon : NaN,
+        longlat: ll ? `${ll.lat.toFixed(6)},${ll.lon.toFixed(6)}` : '',
+        poiName,
+        poiKat,
+        jarak,
+        sumber,
+        searchBlob: [
+          areaCol ? getCellStr(row.getCell(areaCol)) : '',
+          alertCol ? getCellStr(row.getCell(alertCol)) : '',
+          timeStr, poiName, poiKat, sumber, risk,
+          origHeaders.map((_, idx) => getCellStr(row.getCell(idx + 1))).join(' ')
+        ].join(' ').toLowerCase()
+      });
+    }
+
+    state.rows = rowsOut;
+    state.filledFromLink = filledFromLink;
+    state.missingCoord = missingCoord;
+
+    // Buat Sheet "Analisa Perilaku" di Excel hasil
+    const an = computeAnalytics(rowsOut);
+    const oldAn = wb.getWorksheet('Analisa Perilaku');
+    if (oldAn) wb.removeWorksheet(oldAn.id);
+    const wsAn = wb.addWorksheet('Analisa Perilaku');
+    wsAn.getCell('A1').value = 'RINGKASAN ANALISA PERILAKU DRIVER';
+    wsAn.getCell('A1').font = { bold: true, size: 14, color: { argb: 'FF0F172A' } };
+    let rCur = 3;
+    const writeTbl = (title, cols, data) => {
+      wsAn.getCell(rCur, 1).value = title;
+      wsAn.getCell(rCur, 1).font = { bold: true, size: 11 };
+      rCur++;
+      cols.forEach((c, i) => {
+        const cell = wsAn.getCell(rCur, i + 1);
+        cell.value = c;
+        cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+      });
+      rCur++;
+      data.forEach(arr => {
+        arr.forEach((v, i) => wsAn.getCell(rCur, i + 1).value = v);
+        rCur++;
+      });
+      rCur += 2;
+    };
+    writeTbl('1. Indikator Utama', ['Indikator', 'Nilai'], [
+      ['Total Kejadian', an.total],
+      ['Cocok POI Internal (kuning)', matchedInt],
+      ['Cocok POI Indonesia Umum', matchedUmum],
+      ['Total Durasi (Menit)', an.totalMin],
+      ['Total Durasi (Jam)', Number((an.totalMin / 60).toFixed(2))],
+      ['Rata-rata Durasi (Menit)', an.avgMin],
+      ['Durasi Terlama (Menit)', an.maxMin],
+      ['Risiko Tinggi (>30 mnt)', an.highRisk],
+      ['Jam Paling Rawan', an.peakHour]
+    ]);
+    if (an.byKat.length) writeTbl('2. Rekap per Kategori POI', ['Kategori POI','Jumlah','Total Menit','Rata-rata Menit','Risiko Tinggi'], an.byKat.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]));
+    if (an.byArea.length) writeTbl('3. Rekap per Area', ['Area','Jumlah','Total Menit','Rata-rata Menit','Risiko Tinggi'], an.byArea.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]));
+    if (an.byPoi.length) writeTbl('4. Top 10 POI Hotspot', ['POI Terdekat','Kategori POI','Jumlah','Total Menit','Rata-rata Menit'], an.byPoi.map(x => [x.poi, x.kat, x.cnt, x.sum, x.avg]));
+    wsAn.columns = [{width:38},{width:24},{width:16},{width:18},{width:16}];
+
+    state.workbookBytes = await wb.xlsx.writeBuffer();
+
+    // Tampilkan UI
+    document.getElementById('filterBar').classList.remove('hidden');
+    document.getElementById('kpiRow').classList.remove('hidden');
+    document.getElementById('matchWrap').classList.remove('hidden');
+    document.getElementById('btnDlExcel').disabled = false;
+    document.getElementById('btnDlPdf').disabled = false;
+
+    populateFilters();
+    applyFilters();
+  }
+
+  function populateFilters() {
+    const fill = (id, vals, defLbl) => {
+      const el = document.getElementById(id);
+      el.innerHTML = `<option value="">${defLbl}</option>` + [...new Set(vals.filter(Boolean))].sort().map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    };
+    fill('fArea', state.rows.map(r => r.area), 'Semua Area');
+    fill('fKat', state.rows.map(r => r.poiKat), 'Semua Kategori');
+  }
+
+  function applyFilters() {
+    const area = document.getElementById('fArea').value;
+    const kat = document.getElementById('fKat').value;
+    const src = document.getElementById('fSrc').value;
+    const risk = document.getElementById('fRisk').value;
+    const q = document.getElementById('fSearch').value.trim().toLowerCase();
+
+    state.filteredRows = state.rows.filter(r => {
+      if (area && r.area !== area) return false;
+      if (kat && r.poiKat !== kat) return false;
+      if (src) {
+        if (src === 'Belum Terpetakan' && (r.sumber === 'POI Internal' || r.sumber === 'POI Indonesia (Umum)')) return false;
+        if (src !== 'Belum Terpetakan' && r.sumber !== src) return false;
+      }
+      if (risk && r.risk !== risk) return false;
+      if (q && !r.searchBlob.includes(q)) return false;
+      return true;
+    });
+
+    state.analytics = computeAnalytics(state.filteredRows);
+    updateKPIs();
+    renderActiveTab();
+  }
+
+  function computeAnalytics(rows) {
+    const total = rows.length;
+    const validDur = rows.map(r => r.durMin).filter(isFinite);
+    const totalMin = Math.round(validDur.reduce((a,b) => a+b, 0) * 10) / 10;
+    const avgMin = validDur.length ? Math.round((totalMin / validDur.length) * 10) / 10 : 0;
+    const maxMin = validDur.length ? Math.max(...validDur) : 0;
+    const highRisk = rows.filter(r => r.risk === 'Tinggi (>30 mnt)').length;
+    const intCnt = rows.filter(r => r.sumber === 'POI Internal').length;
+    const umumCnt = rows.filter(r => r.sumber === 'POI Indonesia (Umum)').length;
+
+    const groupAgg = keyFn => {
+      const m = {};
+      rows.forEach(r => {
+        const k = keyFn(r);
+        if (!m[k]) m[k] = { key: k, cnt: 0, sum: 0, validCnt: 0, high: 0 };
+        m[k].cnt++;
+        if (isFinite(r.durMin)) { m[k].sum += r.durMin; m[k].validCnt++; }
+        if (r.risk === 'Tinggi (>30 mnt)') m[k].high++;
+      });
+      return Object.values(m).map(x => ({
+        ...x,
+        sum: Math.round(x.sum * 10) / 10,
+        avg: x.validCnt ? Math.round((x.sum / x.validCnt) * 10) / 10 : 0
+      })).sort((a,b) => b.sum - a.sum || b.cnt - a.cnt);
+    };
+
+    const byArea = groupAgg(r => r.area || '(Kosong)');
+    const byKat = groupAgg(r => r.poiKat || 'Belum Terpetakan');
+    const bySrc = groupAgg(r => r.sumber || 'Belum Terpetakan');
+    const byShift = groupAgg(r => r.shift);
+    const byRisk = ['Tinggi (>30 mnt)', 'Sedang (20-30 mnt)', 'Ringan (<20 mnt)', 'Tidak Diketahui'].map(k => {
+      const sub = rows.filter(r => r.risk === k);
+      const s = sub.map(r => r.durMin).filter(isFinite).reduce((a,b)=>a+b,0);
+      return { key: k, cnt: sub.length, sum: Math.round(s*10)/10 };
+    }).filter(x => x.cnt > 0);
+
+    const poiMap = {};
+    rows.forEach(r => {
+      if (!r.poiName || r.poiName === '-' || r.poiName.startsWith('Di luar')) return;
+      const pk = `${r.poiName}||${r.poiKat}`;
+      if (!poiMap[pk]) poiMap[pk] = { poi: r.poiName, kat: r.poiKat, cnt: 0, sum: 0, vc: 0 };
+      poiMap[pk].cnt++;
+      if (isFinite(r.durMin)) { poiMap[pk].sum += r.durMin; poiMap[pk].vc++; }
+    });
+    const byPoi = Object.values(poiMap).map(x => ({
+      ...x, sum: Math.round(x.sum*10)/10, avg: x.vc ? Math.round(x.sum/x.vc*10)/10 : 0
+    })).sort((a,b) => b.sum - a.sum || b.cnt - a.cnt).slice(0, 10);
+
+    const hourArr = Array(24).fill(0);
+    rows.forEach(r => { if (isFinite(r.hour)) hourArr[Math.floor(r.hour)]++; });
+    const maxH = Math.max(...hourArr);
+    const peakIdx = maxH > 0 ? hourArr.indexOf(maxH) : -1;
+    const peakHour = peakIdx >= 0 ? `${String(peakIdx).padStart(2,'0')}:00–${String(peakIdx).padStart(2,'0')}:59 (${maxH} kejadian)` : '-';
+
+    return { total, totalMin, avgMin, maxMin, highRisk, intCnt, umumCnt, byArea, byKat, bySrc, byShift, byRisk, byPoi, hourArr, peakHour };
+  }
+
+  function updateKPIs() {
+    const an = state.analytics;
+    const matched = an.intCnt + an.umumCnt;
+    const pct = an.total > 0 ? (matched / an.total) * 100 : 0;
+
+    document.getElementById('kTotal').textContent = fmtNum(an.total);
+    document.getElementById('kTotalSub').textContent = `${fmtNum(state.filledFromLink)} LONGLAT diisi dari link`;
+    document.getElementById('kInt').textContent = fmtNum(an.intCnt);
+    document.getElementById('kIntSub').textContent = `Ditandai kuning • ${fmtNum(an.umumCnt)} POI Umum`;
+    document.getElementById('kDur').textContent = `${fmtNum(an.totalMin)} mnt`;
+    document.getElementById('kDurSub').textContent = `Rata-rata ${fmtNum(an.avgMin,1)} mnt / kejadian`;
+    document.getElementById('kHigh').textContent = fmtNum(an.highRisk);
+    document.getElementById('kHighSub').textContent = `Terlama: ${fmtNum(an.maxMin)} menit`;
+
+    document.getElementById('matchText').innerHTML = `<b>${pct.toFixed(1).replace('.',',')}%</b> (${matched} / ${an.total} baris • <b>${an.intCnt}</b> POI Internal)`;
+    document.getElementById('matchFill').style.width = `${Math.min(100, pct)}%`;
+  }
+
+  // ==========================================
+  // RENDER TABS
+  // ==========================================
+  function renderActiveTab() {
+    destroyCharts();
+    const box = document.getElementById('contentArea');
+
+    if (state.activeTab === 'poi') {
+      renderPoiStatus(box);
+      return;
+    }
+
+    if (!state.rows.length) {
+      box.innerHTML = `<div class="empty-state">
+        <h3>Belum ada file Excel GPS yang di-upload</h3>
+        <p>Klik <b>Pilih File .xlsx</b> di atas (atau seret &amp; lepas file ke kotak biru) untuk langsung melihat analisa grafik, tabel highlight kuning, peta interaktif, serta download Excel &amp; PDF.</p>
+      </div>`;
+      return;
+    }
+
+    if (state.activeTab === 'dashboard') renderDashboard(box);
+    else if (state.activeTab === 'table') renderTable(box);
+    else if (state.activeTab === 'map') renderMap(box);
+  }
+
+  function renderDashboard(box) {
+    const an = state.analytics;
+    const topArea = an.byArea[0] ? `<b>${esc(an.byArea[0].key)}</b> (${an.byArea[0].cnt} kejadian, ${an.byArea[0].sum} mnt)` : '-';
+    const topKat = an.byKat[0] ? `<b>${esc(an.byKat[0].key)}</b> (${an.byKat[0].cnt} kejadian, ${an.byKat[0].sum} mnt)` : '-';
+    const topPoi = an.byPoi[0] ? `<b>${esc(an.byPoi[0].poi)}</b> [${esc(an.byPoi[0].kat)}] (${an.byPoi[0].cnt}x, ${an.byPoi[0].sum} mnt)` : '-';
+
+    box.innerHTML = `
+      <div class="note-box">
+        <b>🔎 Ringkasan Temuan &amp; Prioritas Evaluasi:</b><br>
+        • <b>${an.intCnt} kejadian</b> berada di dalam radius <b>POI Internal Spreadsheet</b> (highlight kuning di Excel &amp; tabel) &amp; <b>${an.umumCnt} kejadian</b> di POI Indonesia umum.<br>
+        • Kategori POI durasi tertinggi: ${topKat} &nbsp;|&nbsp; Area prioritas: ${topArea}.<br>
+        • Titik POI hotspot utama: ${topPoi} &nbsp;|&nbsp; Jam paling rawan: <b>${esc(an.peakHour)}</b>.<br>
+        • Terdapat <b>${an.highRisk} kejadian risiko tinggi (&gt;30 menit)</b> yang disarankan segera diverifikasi ke driver / operasional lapangan.
+      </div>
+      <div class="grid-2">
+        <div class="chart-card"><p class="chart-title">Total Durasi Alert per Area (Menit)</p><div class="chart-wrap"><canvas id="chArea"></canvas></div></div>
+        <div class="chart-card"><p class="chart-title">Proporsi Tingkat Risiko Durasi</p><div class="chart-wrap"><canvas id="chRisk"></canvas></div></div>
+      </div>
+      <div class="grid-2">
+        <div class="chart-card"><p class="chart-title">Total Durasi per Kategori POI (Menit)</p><div class="chart-wrap"><canvas id="chKat"></canvas></div></div>
+        <div class="chart-card"><p class="chart-title">Distribusi Jam Rawan Kejadian (00–23)</p><div class="chart-wrap"><canvas id="chHour"></canvas></div></div>
+      </div>
+      <div class="chart-card" style="margin-bottom:12px;"><p class="chart-title">Top 10 POI Hotspot (Nama &amp; Kategori)</p><div class="chart-wrap"><canvas id="chPoi"></canvas></div></div>
+      <div class="grid-2">
+        <div class="sec-box" style="margin:0;">
+          <p class="sec-title">Rekap per Kategori POI</p>
+          <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
+            <thead><tr><th>Kategori POI</th><th class="num">Kejadian</th><th class="num">Total Mnt</th><th class="num">Rata2 Mnt</th><th class="num">Risiko Tinggi</th></tr></thead>
+            <tbody>${an.byKat.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum}</td><td class="num">${x.avg}</td><td class="num">${x.high}</td></tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+        <div class="sec-box" style="margin:0;">
+          <p class="sec-title">Rekap per Area</p>
+          <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
+            <thead><tr><th>Area</th><th class="num">Kejadian</th><th class="num">Total Mnt</th><th class="num">Rata2 Mnt</th><th class="num">Risiko Tinggi</th></tr></thead>
+            <tbody>${an.byArea.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum}</td><td class="num">${x.avg}</td><td class="num">${x.high}</td></tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+      </div>`;
+
+    const topA = an.byArea.slice(0, 8);
+    state.charts.area = new Chart(document.getElementById('chArea'), {
+      type: 'bar',
+      data: { labels: topA.map(x => x.key), datasets: [{ label: 'Total Menit', data: topA.map(x => x.sum), backgroundColor: '#2563eb', borderRadius: 4 }] },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+    });
+
+    const rColor = { 'Tinggi (>30 mnt)':'#dc2626', 'Sedang (20-30 mnt)':'#f59e0b', 'Ringan (<20 mnt)':'#16a34a', 'Tidak Diketahui':'#64748b' };
+    state.charts.risk = new Chart(document.getElementById('chRisk'), {
+      type: 'doughnut',
+      data: {
+        labels: an.byRisk.map(x => `${x.key} (${x.cnt})`),
+        datasets: [{ data: an.byRisk.map(x => x.cnt), backgroundColor: an.byRisk.map(x => rColor[x.key] || '#94a3b8') }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+    });
+
+    const topK = an.byKat.slice(0, 8);
+    state.charts.kat = new Chart(document.getElementById('chKat'), {
+      type: 'bar',
+      data: {
+        labels: topK.map(x => x.key),
+        datasets: [{ label: 'Total Menit', data: topK.map(x => x.sum), backgroundColor: topK.map(x => /umum|luar|belum/i.test(x.key) ? '#94a3b8' : '#eab308'), borderRadius: 4 }]
+      },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+    });
+
+    const maxH = Math.max(...an.hourArr);
+    state.charts.hour = new Chart(document.getElementById('chHour'), {
+      type: 'bar',
+      data: {
+        labels: Array.from({length:24}, (_,i) => String(i).padStart(2,'0')),
+        datasets: [{ label: 'Kejadian', data: an.hourArr, backgroundColor: an.hourArr.map(v => v === maxH && v > 0 ? '#dc2626' : '#4f46e5'), borderRadius: 3 }]
+      },
+      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+    });
+
+    state.charts.poi = new Chart(document.getElementById('chPoi'), {
+      type: 'bar',
+      data: {
+        labels: an.byPoi.map(x => `${x.poi} [${x.kat}]`),
+        datasets: [{ label: 'Total Menit', data: an.byPoi.map(x => x.sum), backgroundColor: '#0d9488', borderRadius: 4 }]
+      },
+      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+    });
+  }
+
+  function renderTable(box) {
+    const rows = state.filteredRows;
+    box.innerHTML = `<div class="sec-box">
+      <div class="sec-head">
+        <div>
+          <p class="sec-title">Pratinjau Tabel Data (${rows.length} baris)</p>
+          <p class="sec-sub">Baris berwarna <b>kuning</b> adalah titik yang masuk radius <b>POI Internal Spreadsheet</b>.</p>
+        </div>
+      </div>
+      <div class="tbl-wrap"><table class="cr-table">
+        <thead><tr>
+          <th class="freeze-col">POI Terdekat</th><th>Kategori POI</th><th>Sumber POI</th>
+          <th class="num">Jarak (m)</th><th>Area</th><th>Alert</th><th>Waktu</th>
+          <th class="num">Durasi (mnt)</th><th class="ctr">Risiko</th><th>LONGLAT</th>
+        </tr></thead>
+        <tbody>${rows.map(r => {
+          const isInt = r.sumber === 'POI Internal';
+          const pill = r.risk.startsWith('Tinggi') ? 'r-high' : (r.risk.startsWith('Sedang') ? 'r-med' : 'r-low');
+          return `<tr class="${isInt ? 'row-internal' : ''}">
+            <td class="freeze-col">${esc(r.poiName)}</td>
+            <td>${esc(r.poiKat)}</td>
+            <td>${esc(r.sumber)}</td>
+            <td class="num">${r.jarak !== null ? fmtNum(r.jarak, 1) : '-'}</td>
+            <td>${esc(r.area)}</td>
+            <td>${esc(r.alert)}</td>
+            <td>${esc(r.waktu)}</td>
+            <td class="num">${isFinite(r.durMin) ? fmtNum(r.durMin, 1) : '-'}</td>
+            <td class="ctr"><span class="r-pill ${pill}">${esc(r.risk.replace(/ \(.*\)/,''))}</span></td>
+            <td>${esc(r.longlat || '-')}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>
+    </div>`;
+  }
+
+  function renderMap(box) {
+    const pts = state.filteredRows.filter(r => isFinite(r.lat) && isFinite(r.lon));
+    box.innerHTML = `<div class="sec-box">
+      <div class="sec-head">
+        <div>
+          <p class="sec-title">Peta Sebaran Titik GPS (${pts.length} koordinat valid)</p>
+          <p class="sec-sub">Titik <b>kuning</b> = POI Internal &bull; Titik <b>merah</b> = Risiko Tinggi (&gt;30 mnt) &bull; Titik <b>biru</b> = Lainnya.</p>
+        </div>
+      </div>
+      <div id="mapEl"></div>
+    </div>`;
+    if (!pts.length) return;
+    if (state.map) { state.map.remove(); state.map = null; }
+    state.map = L.map('mapEl').setView([pts[0].lat, pts[0].lon], 10);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(state.map);
+    const bounds = [];
+    pts.forEach(p => {
+      const color = p.sumber === 'POI Internal' ? '#eab308' : (p.risk.startsWith('Tinggi') ? '#dc2626' : '#2563eb');
+      L.circleMarker([p.lat, p.lon], {
+        radius: 7, fillColor: color, color: '#0f172a', weight: 1, fillOpacity: 0.88
+      }).bindPopup(
+        `<b>${esc(p.poiName)}</b><br>Kategori: ${esc(p.poiKat)}<br>Area: ${esc(p.area)}<br>Durasi: ${isFinite(p.durMin)?p.durMin+' mnt':'-'}<br>Jarak: ${p.jarak!==null?p.jarak+' m':'-'}<br>Waktu: ${esc(p.waktu)}`
+      ).addTo(state.map);
+      bounds.push([p.lat, p.lon]);
+    });
+    if (bounds.length > 1) state.map.fitBounds(bounds, { padding: [30, 30] });
+  }
+
+  function renderPoiStatus(box) {
+    box.innerHTML = `
+      ${state.poiFailed.length ? `<div class="note-box warn"><b>${state.poiFailed.length} baris</b> di Spreadsheet belum terbaca koordinatnya (biasanya link pendek seperti <code>maps.app.goo.gl</code> / <code>share.google</code>). Cukup isi kolom <b>LONGLAT</b> di Spreadsheet lalu klik <b>Refresh POI Sheets</b>.</div>` : ''}
+      <div class="sec-box">
+        <p class="sec-title">POI Internal Aktif (${state.poiInternal.length} / ${state.poiTotalRows} baris terbaca)</p>
+        <p class="sec-sub">Urutan baris dipertahankan: <b>baris paling atas di Spreadsheet = Prioritas #1</b>.</p>
+        <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
+          <thead><tr><th class="num">No</th><th>Nama POI</th><th>Kategori</th><th class="num">Radius (m)</th><th>Koordinat</th></tr></thead>
+          <tbody>${state.poiInternal.map((p,i) => `<tr><td class="num">${i+1}</td><td><b>${esc(p.nama)}</b></td><td>${esc(p.kategori)}</td><td class="num">${p.radius}</td><td>${p.lat.toFixed(6)}, ${p.lon.toFixed(6)}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </div>
+      ${state.poiFailed.length ? `<div class="sec-box">
+        <p class="sec-title">Baris Belum Terbaca Koordinatnya (${state.poiFailed.length})</p>
+        <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
+          <thead><tr><th>Nama POI</th><th>Link / Isi Kolom</th></tr></thead>
+          <tbody>${state.poiFailed.map(p => `<tr><td>${esc(p.nama)}</td><td>${esc(p.link)}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </div>` : ''}`;
+  }
+
+  // ==========================================
+  // DOWNLOAD EXCEL & PDF
+  // ==========================================
+  document.getElementById('btnDlExcel').addEventListener('click', () => {
+    if (!state.workbookBytes) return;
+    const blob = new Blob([state.workbookBytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `HASIL_${state.rawFileName}`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
+  document.getElementById('btnDlPdf').addEventListener('click', () => {
+    if (!state.analytics) return;
+    const { jsPDF } = window.jspdf;
+    const doc = new jsPDF({ orientation: 'p', unit: 'mm', format: 'a4' });
+    const an = state.analytics;
+    doc.setFillColor(15, 23, 42);
+    doc.rect(0, 0, 210, 28, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(14);
+    doc.text('LAPORAN ANALISA PERILAKU DRIVER (GPS -> POI)', 12, 12);
+    doc.setFontSize(9);
+    doc.setTextColor(186, 230, 253);
+    doc.text(`File: ${state.rawFileName}  |  Dicetak: ${new Date().toLocaleString('id-ID')}`, 12, 20);
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(10);
+    doc.text(`Total Kejadian: ${an.total}   |   POI Internal: ${an.intCnt}   |   Total Durasi: ${an.totalMin} mnt   |   Risiko Tinggi: ${an.highRisk}`, 12, 36);
+    doc.text(`Jam Rawan: ${an.peakHour}`, 12, 42);
+
+    doc.autoTable({
+      startY: 48,
+      head: [['Kategori POI', 'Kejadian', 'Total Mnt', 'Rata2 Mnt', 'Risiko Tinggi']],
+      body: an.byKat.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]),
+      headStyles: { fillColor: [30, 58, 138] },
+      styles: { fontSize: 8 }
+    });
+    doc.autoTable({
+      startY: doc.lastAutoTable.finalY + 8,
+      head: [['Area', 'Kejadian', 'Total Mnt', 'Rata2 Mnt', 'Risiko Tinggi']],
+      body: an.byArea.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]),
+      headStyles: { fillColor: [30, 58, 138] },
+      styles: { fontSize: 8 }
+    });
+    doc.autoTable({
+      startY: doc.lastAutoTable.finalY + 8,
+      head: [['POI Hotspot', 'Kategori', 'Kejadian', 'Total Mnt', 'Rata2 Mnt']],
+      body: an.byPoi.map(x => [x.poi, x.kat, x.cnt, x.sum, x.avg]),
+      headStyles: { fillColor: [13, 148, 136] },
+      styles: { fontSize: 8 }
+    });
+    doc.save(`LAPORAN_${state.rawFileName.replace(/\.xlsx$/i,'')}.pdf`);
+  });
+
+  // ==========================================
+  // EVENTS
+  // ==========================================
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.activeTab = btn.dataset.tab;
+      renderActiveTab();
+    });
+  });
+
+  document.getElementById('btnReloadPoi').addEventListener('click', loadInternalPoi);
+  document.getElementById('btnChooseExcel').addEventListener('click', () => document.getElementById('excelInput').click());
+  document.getElementById('excelInput').addEventListener('change', e => {
+    if (e.target.files[0]) processExcelFile(e.target.files[0]);
+  });
+
+  const dz = document.getElementById('dropZone');
+  dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag'); });
+  dz.addEventListener('dragleave', () => dz.classList.remove('drag'));
+  dz.addEventListener('drop', e => {
+    e.preventDefault(); dz.classList.remove('drag');
+    const f = e.dataTransfer.files[0];
+    if (f && f.name.toLowerCase().endsWith('.xlsx')) processExcelFile(f);
+  });
+
+  ['fArea','fKat','fSrc','fRisk'].forEach(id => document.getElementById(id).addEventListener('change', applyFilters));
+  document.getElementById('fSearch').addEventListener('input', applyFilters);
+  document.getElementById('btnReset').addEventListener('click', () => {
+    document.getElementById('fArea').value = '';
+    document.getElementById('fKat').value = '';
+    document.getElementById('fSrc').value = '';
+    document.getElementById('fRisk').value = '';
+    document.getElementById('fSearch').value = '';
+    applyFilters();
+  });
+
+  // Start
+  renderActiveTab();
+  loadInternalPoi();
+</script>
+</body>
+</html>
