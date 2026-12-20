@@ -534,6 +534,20 @@
 
   function parseDurationMinutes(val) {
     if (val === null || val === undefined) return NaN;
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      // ExcelJS mengembalikan sel waktu/durasi sebagai Date UTC (epoch Excel 1899-12-30)
+      const excelEpochUtc = Date.UTC(1899, 11, 30, 0, 0, 0);
+      const diffMs = val.getTime() - excelEpochUtc;
+      if (diffMs >= 0 && diffMs < 1000 * 60 * 60 * 24 * 365) {
+        return Math.round((diffMs / 60000) * 100) / 100;
+      }
+      return Math.round((val.getUTCHours() * 60 + val.getUTCMinutes() + val.getUTCSeconds() / 60) * 100) / 100;
+    }
+    if (typeof val === 'object') {
+      if (val.result !== undefined) return parseDurationMinutes(val.result);
+      if (val.text !== undefined) return parseDurationMinutes(val.text);
+      if (Array.isArray(val.richText)) return parseDurationMinutes(val.richText.map(t => t.text || '').join(''));
+    }
     if (typeof val === 'number') return isFinite(val) ? val : NaN;
     const s = String(val).trim().toLowerCase();
     if (!s || s === 'nan') return NaN;
@@ -573,8 +587,12 @@
   }
 
   function extractHour(val) {
-    if (!val) return NaN;
-    if (val instanceof Date && !isNaN(val.getTime())) return val.getHours();
+    if (val === null || val === undefined || val === '') return NaN;
+    if (val instanceof Date && !isNaN(val.getTime())) return val.getUTCHours();
+    if (typeof val === 'object') {
+      if (val.result !== undefined) return extractHour(val.result);
+      if (val.text !== undefined) return extractHour(val.text);
+    }
     const s = String(val).trim();
     const m = s.match(/(\d{1,2}):(\d{2})/);
     if (m) {
@@ -603,10 +621,24 @@
           return;
         }
         const cols = Object.keys(raw[0]);
-        const findCol = keys => cols.find(c => keys.some(k => c.toLowerCase().includes(k)));
+        const findCol = keys => {
+          for (const k of keys) {
+            const hit = cols.find(c => c.trim().toLowerCase().includes(k));
+            if (hit) return hit;
+          }
+          return null;
+        };
         const nameCol = findCol(['nama poi baru','nama poi','nama area','nama','poi','area']) || cols[0];
         const coordCol = findCol(['longlat','latlong','koordinat']);
-        const linkCol = findCol(['titik google maps','google maps','link maps','link','gmap','map','url']);
+        let linkCol = findCol(['titik google maps','google maps','link maps','link','gmap','map','url']);
+        if (!linkCol) {
+          for (const c of cols) {
+            const sample = raw.slice(0, 20).map(r => String(r[c] || ''));
+            if (sample.some(v => /maps\.app\.goo\.gl|goo\.gl\/maps|share\.google|google\.com\/maps/i.test(v))) {
+              linkCol = c; break;
+            }
+          }
+        }
         const catCol = findCol(['kategori','category','kat','jenis','type']);
         const radCol = findCol(['radius']);
 
@@ -724,15 +756,16 @@
 
     const getCellStr = cell => {
       if (!cell || cell.value === null || cell.value === undefined) return '';
-      if (cell.value instanceof Date) {
-        const y = cell.value.getFullYear();
-        const mo = String(cell.value.getMonth()+1).padStart(2,'0');
-        const d = String(cell.value.getDate()).padStart(2,'0');
-        const hh = String(cell.value.getHours()).padStart(2,'0');
-        const mm = String(cell.value.getMinutes()).padStart(2,'0');
+      if (cell.value instanceof Date && !isNaN(cell.value.getTime())) {
+        const y = cell.value.getUTCFullYear();
+        const mo = String(cell.value.getUTCMonth()+1).padStart(2,'0');
+        const d = String(cell.value.getUTCDate()).padStart(2,'0');
+        const hh = String(cell.value.getUTCHours()).padStart(2,'0');
+        const mm = String(cell.value.getUTCMinutes()).padStart(2,'0');
         return `${y}-${mo}-${d} ${hh}:${mm}`;
       }
       if (typeof cell.value === 'object') {
+        if (Array.isArray(cell.value.richText)) return cell.value.richText.map(t => t.text || '').join('').trim();
         if (cell.value.hyperlink) return String(cell.value.hyperlink);
         if (cell.value.text) return String(cell.value.text);
         if (cell.value.result !== undefined) return String(cell.value.result);
@@ -741,7 +774,15 @@
     };
     const getCellLink = cell => {
       if (!cell) return '';
-      if (cell.value && typeof cell.value === 'object' && cell.value.hyperlink) return String(cell.value.hyperlink);
+      if (cell.hyperlink) return String(cell.hyperlink);
+      if (cell.value && typeof cell.value === 'object') {
+        if (cell.value.hyperlink) return String(cell.value.hyperlink);
+        if (cell.value.formula) {
+          const fm = String(cell.value.formula).match(/HYPERLINK\s*\(\s*["']([^"']+)["']/i);
+          if (fm) return fm[1];
+        }
+        if (typeof cell.value.result === 'string' && cell.value.result.startsWith('http')) return cell.value.result;
+      }
       return getCellStr(cell);
     };
 
@@ -756,7 +797,7 @@
       if (!hasAny) continue;
 
       const durRaw = durCol ? row.getCell(durCol).value : null;
-      const durMin = parseDurationMinutes(typeof durRaw === 'object' && durRaw?.result !== undefined ? durRaw.result : durRaw);
+      const durMin = parseDurationMinutes(durRaw);
       const risk = classifyRisk(durMin);
       ws.getCell(r, startCol + 4).value = isFinite(durMin) ? Math.round(durMin * 10) / 10 : null;
       ws.getCell(r, startCol + 5).value = risk;
@@ -835,7 +876,7 @@
         waktu: timeStr,
         hour,
         shift: getShift(hour),
-        durMin: isFinite(durMin) ? Math.round(durMin * 10) / 10 : NaN,
+        durMin: isFinite(durMin) ? durMin : NaN,
         risk,
         lat: ll ? ll.lat : NaN,
         lon: ll ? ll.lon : NaN,
@@ -893,9 +934,13 @@
       ['Risiko Tinggi (>30 mnt)', an.highRisk],
       ['Jam Paling Rawan', an.peakHour]
     ]);
-    if (an.byKat.length) writeTbl('2. Rekap per Kategori POI', ['Kategori POI','Jumlah','Total Menit','Rata-rata Menit','Risiko Tinggi'], an.byKat.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]));
-    if (an.byArea.length) writeTbl('3. Rekap per Area', ['Area','Jumlah','Total Menit','Rata-rata Menit','Risiko Tinggi'], an.byArea.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]));
-    if (an.byPoi.length) writeTbl('4. Top 10 POI Hotspot', ['POI Terdekat','Kategori POI','Jumlah','Total Menit','Rata-rata Menit'], an.byPoi.map(x => [x.poi, x.kat, x.cnt, x.sum, x.avg]));
+    if (an.byKat.length) writeTbl('2. Rekap per Kategori POI', ['Kategori POI','Jumlah Kejadian','Total Menit','Rata-rata Menit','Risiko Tinggi'], an.byKat.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]));
+    if (an.bySrc.length) writeTbl('3. Rekap per Sumber POI', ['Sumber POI','Jumlah Kejadian','Total Menit'], an.bySrc.map(x => [x.key, x.cnt, x.sum]));
+    if (an.byRisk.length) writeTbl('4. Distribusi Tingkat Risiko Durasi', ['Tingkat Risiko','Jumlah Kejadian','Total Menit'], an.byRisk.map(x => [x.key, x.cnt, x.sum]));
+    if (an.byArea.length) writeTbl('5. Rekap Kejadian per Area', ['Area','Jumlah Kejadian','Total Menit','Rata-rata Menit','Risiko Tinggi'], an.byArea.map(x => [x.key, x.cnt, x.sum, x.avg, x.high]));
+    if (an.byPoi.length) writeTbl('6. Top 10 POI Hotspot (Nama & Kategori)', ['POI Terdekat','Kategori POI','Jumlah Kejadian','Total Menit','Rata-rata Menit'], an.byPoi.map(x => [x.poi, x.kat, x.cnt, x.sum, x.avg]));
+    if (an.byShift.length) writeTbl('7. Sebaran Waktu / Shift', ['Waktu / Shift','Jumlah Kejadian','Total Menit'], an.byShift.map(x => [x.key, x.cnt, x.sum]));
+    if (an.byAlert.length) writeTbl('8. Rekap per Jenis Alert', ['Jenis Alert','Jumlah Kejadian','Total Menit'], an.byAlert.map(x => [x.key, x.cnt, x.sum]));
     wsAn.columns = [{width:38},{width:24},{width:16},{width:18},{width:16}];
 
     state.workbookBytes = await wb.xlsx.writeBuffer();
@@ -974,6 +1019,7 @@
     const byKat = groupAgg(r => r.poiKat || 'Belum Terpetakan');
     const bySrc = groupAgg(r => r.sumber || 'Belum Terpetakan');
     const byShift = groupAgg(r => r.shift);
+    const byAlert = groupAgg(r => r.alert || '(Kosong)');
     const byRisk = ['Tinggi (>30 mnt)', 'Sedang (20-30 mnt)', 'Ringan (<20 mnt)', 'Tidak Diketahui'].map(k => {
       const sub = rows.filter(r => r.risk === k);
       const s = sub.map(r => r.durMin).filter(isFinite).reduce((a,b)=>a+b,0);
@@ -998,7 +1044,7 @@
     const peakIdx = maxH > 0 ? hourArr.indexOf(maxH) : -1;
     const peakHour = peakIdx >= 0 ? `${String(peakIdx).padStart(2,'0')}:00–${String(peakIdx).padStart(2,'0')}:59 (${maxH} kejadian)` : '-';
 
-    return { total, totalMin, avgMin, maxMin, highRisk, intCnt, umumCnt, byArea, byKat, bySrc, byShift, byRisk, byPoi, hourArr, peakHour };
+    return { total, totalMin, avgMin, maxMin, highRisk, intCnt, umumCnt, byArea, byKat, bySrc, byAlert, byShift, byRisk, byPoi, hourArr, peakHour };
   }
 
   function updateKPIs() {
@@ -1044,71 +1090,180 @@
     else if (state.activeTab === 'map') renderMap(box);
   }
 
+  // Plugin label angka di ujung bar horizontal
+  const barLabelPlugin = {
+    id: 'barLabelPlugin',
+    afterDatasetsDraw(chart) {
+      const { ctx } = chart;
+      const meta = chart.getDatasetMeta(0);
+      const counts = chart.config.data.datasets[0]._counts || [];
+      const suffix = chart.config.data.datasets[0]._suffix || ' mnt';
+      ctx.save();
+      ctx.font = 'bold 10.5px Inter, system-ui, sans-serif';
+      ctx.fillStyle = '#0f172a';
+      ctx.textBaseline = 'middle';
+      meta.data.forEach((bar, i) => {
+        const val = chart.config.data.datasets[0].data[i];
+        if (!isFinite(val)) return;
+        const lbl = counts.length ? `${Math.round(val)}${suffix} (${counts[i]})` : `${Math.round(val)}${suffix}`;
+        ctx.fillText(lbl, bar.x + 6, bar.y);
+      });
+      ctx.restore();
+    }
+  };
+
+  // Plugin total di tengah donut + persentase per iris
+  const donutLabelPlugin = {
+    id: 'donutLabelPlugin',
+    afterDatasetsDraw(chart) {
+      const { ctx, chartArea } = chart;
+      const cx = (chartArea.left + chartArea.right) / 2;
+      const cy = (chartArea.top + chartArea.bottom) / 2;
+      const data = chart.config.data.datasets[0].data || [];
+      const total = data.reduce((a,b) => a+b, 0);
+      const meta = chart.getDatasetMeta(0);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 17px Inter, system-ui, sans-serif';
+      ctx.fillText(fmtNum(total), cx, cy - 8);
+      ctx.font = '600 11px Inter, system-ui, sans-serif';
+      ctx.fillStyle = '#475569';
+      ctx.fillText('Kejadian', cx, cy + 10);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+      meta.data.forEach((arc, i) => {
+        const pct = total > 0 ? (data[i] / total * 100) : 0;
+        if (pct < 5) return;
+        const pos = arc.tooltipPosition();
+        ctx.fillText(`${Math.round(pct)}%`, pos.x, pos.y);
+      });
+      ctx.restore();
+    }
+  };
+
   function renderDashboard(box) {
     const an = state.analytics;
-    const topArea = an.byArea[0] ? `<b>${esc(an.byArea[0].key)}</b> (${an.byArea[0].cnt} kejadian, ${an.byArea[0].sum} mnt)` : '-';
-    const topKat = an.byKat[0] ? `<b>${esc(an.byKat[0].key)}</b> (${an.byKat[0].cnt} kejadian, ${an.byKat[0].sum} mnt)` : '-';
-    const topPoi = an.byPoi[0] ? `<b>${esc(an.byPoi[0].poi)}</b> [${esc(an.byPoi[0].kat)}] (${an.byPoi[0].cnt}x, ${an.byPoi[0].sum} mnt)` : '-';
+    const topArea = an.byArea[0] ? `<b>${esc(an.byArea[0].key)}</b> (${an.byArea[0].cnt} kejadian, total ${an.byArea[0].sum.toFixed(1)} menit)` : '-';
+    const topKat = an.byKat[0] ? `<b>${esc(an.byKat[0].key)}</b> (${an.byKat[0].cnt} kejadian, ${an.byKat[0].sum.toFixed(1)} menit)` : '-';
+    const topPoi = an.byPoi[0] ? `<b>${esc(an.byPoi[0].poi)}</b> [${esc(an.byPoi[0].kat)}] (${an.byPoi[0].cnt} kejadian, ${an.byPoi[0].sum.toFixed(1)} menit)` : '-';
+    const missingNatBanner = !state.poiNational.length
+      ? `<div class="note-box warn"><b>⚠️ CSV POI Nasional belum dimuat:</b> Saat ini hanya <b>POI Internal Spreadsheet</b> yang dicocokkan (${an.intCnt} / ${an.total} baris). Agar ${an.total - an.intCnt} baris sisanya terpetakan ke <b>POI Indonesia (Umum)</b> dan hasilnya <b>100% sama seperti Streamlit</b>, upload file <code>poi_indonesia_all.csv</code> pada kotak <b>POI Nasional CSV (Opsional)</b> di sidebar kiri.</div>`
+      : '';
 
     box.innerHTML = `
+      ${missingNatBanner}
       <div class="note-box">
-        <b>🔎 Ringkasan Temuan &amp; Prioritas Evaluasi:</b><br>
-        • <b>${an.intCnt} kejadian</b> berada di dalam radius <b>POI Internal Spreadsheet</b> (highlight kuning di Excel &amp; tabel) &amp; <b>${an.umumCnt} kejadian</b> di POI Indonesia umum.<br>
-        • Kategori POI durasi tertinggi: ${topKat} &nbsp;|&nbsp; Area prioritas: ${topArea}.<br>
-        • Titik POI hotspot utama: ${topPoi} &nbsp;|&nbsp; Jam paling rawan: <b>${esc(an.peakHour)}</b>.<br>
-        • Terdapat <b>${an.highRisk} kejadian risiko tinggi (&gt;30 menit)</b> yang disarankan segera diverifikasi ke driver / operasional lapangan.
+        <b>🔎 RINGKASAN TEMUAN &amp; PRIORITAS EVALUASI</b><br>
+        • <b>${an.intCnt} kejadian</b> berada di dalam radius <b>POI Internal Spreadsheet</b> (otomatis ditandai kuning di Excel) &amp; <b>${an.umumCnt} kejadian</b> di POI Indonesia umum.<br>
+        • Kategori POI dengan durasi tertinggi: ${topKat}.<br>
+        • Area dengan total durasi kejadian tertinggi: ${topArea}.<br>
+        • Titik POI hotspot utama: ${topPoi}.<br>
+        • Jam paling rawan terjadinya alert: <b>${esc(an.peakHour)}</b>.<br>
+        • Terdapat <b>${an.highRisk} kejadian berisiko tinggi (&gt;30 menit)</b> yang disarankan segera diverifikasi ke driver / tim operasional lapangan.
       </div>
       <div class="grid-2">
         <div class="chart-card"><p class="chart-title">Total Durasi Alert per Area (Menit)</p><div class="chart-wrap"><canvas id="chArea"></canvas></div></div>
         <div class="chart-card"><p class="chart-title">Proporsi Tingkat Risiko Durasi</p><div class="chart-wrap"><canvas id="chRisk"></canvas></div></div>
       </div>
       <div class="grid-2">
-        <div class="chart-card"><p class="chart-title">Total Durasi per Kategori POI (Menit)</p><div class="chart-wrap"><canvas id="chKat"></canvas></div></div>
-        <div class="chart-card"><p class="chart-title">Distribusi Jam Rawan Kejadian (00–23)</p><div class="chart-wrap"><canvas id="chHour"></canvas></div></div>
+        <div class="chart-card"><p class="chart-title">Total Durasi per Kategori POI (Kuning = Internal)</p><div class="chart-wrap"><canvas id="chKat"></canvas></div></div>
+        <div class="chart-card"><p class="chart-title">Distribusi Jam Rawan Kejadian (00:00 - 23:00)</p><div class="chart-wrap"><canvas id="chHour"></canvas></div></div>
       </div>
-      <div class="chart-card" style="margin-bottom:12px;"><p class="chart-title">Top 10 POI Hotspot (Nama &amp; Kategori)</p><div class="chart-wrap"><canvas id="chPoi"></canvas></div></div>
+      <div class="chart-card" style="margin-bottom:12px;"><p class="chart-title">Top POI Hotspot (Nama &amp; Kategori)</p><div class="chart-wrap"><canvas id="chPoi"></canvas></div></div>
       <div class="grid-2">
         <div class="sec-box" style="margin:0;">
           <p class="sec-title">Rekap per Kategori POI</p>
           <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
             <thead><tr><th>Kategori POI</th><th class="num">Kejadian</th><th class="num">Total Mnt</th><th class="num">Rata2 Mnt</th><th class="num">Risiko Tinggi</th></tr></thead>
-            <tbody>${an.byKat.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum}</td><td class="num">${x.avg}</td><td class="num">${x.high}</td></tr>`).join('')}</tbody>
+            <tbody>${an.byKat.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum.toFixed(1)}</td><td class="num">${x.avg.toFixed(1)}</td><td class="num">${x.high}</td></tr>`).join('')}</tbody>
           </table></div>
         </div>
+        <div class="sec-box" style="margin:0;">
+          <p class="sec-title">Rekap per Sumber POI</p>
+          <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
+            <thead><tr><th>Sumber POI</th><th class="num">Kejadian</th><th class="num">Total Mnt</th></tr></thead>
+            <tbody>${an.bySrc.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum.toFixed(1)}</td></tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+      </div>
+      <div class="grid-2" style="margin-top:12px;">
         <div class="sec-box" style="margin:0;">
           <p class="sec-title">Rekap per Area</p>
           <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
             <thead><tr><th>Area</th><th class="num">Kejadian</th><th class="num">Total Mnt</th><th class="num">Rata2 Mnt</th><th class="num">Risiko Tinggi</th></tr></thead>
-            <tbody>${an.byArea.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum}</td><td class="num">${x.avg}</td><td class="num">${x.high}</td></tr>`).join('')}</tbody>
+            <tbody>${an.byArea.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum.toFixed(1)}</td><td class="num">${x.avg.toFixed(1)}</td><td class="num">${x.high}</td></tr>`).join('')}</tbody>
           </table></div>
         </div>
+        <div class="sec-box" style="margin:0;">
+          <p class="sec-title">Sebaran Waktu / Shift</p>
+          <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
+            <thead><tr><th>Waktu / Shift</th><th class="num">Kejadian</th><th class="num">Total Mnt</th></tr></thead>
+            <tbody>${an.byShift.map(x => `<tr><td>${esc(x.key)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum.toFixed(1)}</td></tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+      </div>
+      <div class="sec-box" style="margin-top:12px;">
+        <p class="sec-title">Top 10 POI Hotspot (Nama &amp; Kategori)</p>
+        <div class="tbl-wrap" style="margin-top:8px;"><table class="cr-table">
+          <thead><tr><th>POI Terdekat</th><th>Kategori POI</th><th class="num">Kejadian</th><th class="num">Total Mnt</th><th class="num">Rata2 Mnt</th></tr></thead>
+          <tbody>${an.byPoi.length ? an.byPoi.map(x => `<tr><td><b>${esc(x.poi)}</b></td><td>${esc(x.kat)}</td><td class="num">${x.cnt}</td><td class="num">${x.sum.toFixed(1)}</td><td class="num">${x.avg.toFixed(1)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">Tidak ada data POI hotspot (upload CSV POI Nasional untuk melihat POI Umum).</td></tr>'}</tbody>
+        </table></div>
       </div>`;
 
     const topA = an.byArea.slice(0, 8);
+    const maxA = Math.max(...topA.map(x => x.sum), 1);
     state.charts.area = new Chart(document.getElementById('chArea'), {
       type: 'bar',
-      data: { labels: topA.map(x => x.key), datasets: [{ label: 'Total Menit', data: topA.map(x => x.sum), backgroundColor: '#2563eb', borderRadius: 4 }] },
-      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+      plugins: [barLabelPlugin],
+      data: {
+        labels: topA.map(x => x.key),
+        datasets: [{ label: 'Total Menit', data: topA.map(x => x.sum), _counts: topA.map(x => x.cnt), _suffix: ' mnt', backgroundColor: '#0ea5e9', borderRadius: 4 }]
+      },
+      options: {
+        indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+        layout: { padding: { right: 64 } },
+        scales: { x: { suggestedMax: maxA * 1.28 } },
+        plugins: { legend: { display: false } }
+      }
     });
 
-    const rColor = { 'Tinggi (>30 mnt)':'#dc2626', 'Sedang (20-30 mnt)':'#f59e0b', 'Ringan (<20 mnt)':'#16a34a', 'Tidak Diketahui':'#64748b' };
+    const rColor = { 'Tinggi (>30 mnt)':'#f43f5e', 'Sedang (20-30 mnt)':'#f59e0b', 'Ringan (<20 mnt)':'#10b981', 'Tidak Diketahui':'#64748b' };
     state.charts.risk = new Chart(document.getElementById('chRisk'), {
       type: 'doughnut',
+      plugins: [donutLabelPlugin],
       data: {
         labels: an.byRisk.map(x => `${x.key} (${x.cnt})`),
-        datasets: [{ data: an.byRisk.map(x => x.cnt), backgroundColor: an.byRisk.map(x => rColor[x.key] || '#94a3b8') }]
+        datasets: [{ data: an.byRisk.map(x => x.cnt), backgroundColor: an.byRisk.map(x => rColor[x.key] || '#94a3b8'), borderColor: '#ffffff', borderWidth: 2 }]
       },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+      options: { responsive: true, maintainAspectRatio: false, cutout: '55%', plugins: { legend: { position: 'bottom', labels: { font: { size: 11 } } } } }
     });
 
     const topK = an.byKat.slice(0, 8);
+    const maxK = Math.max(...topK.map(x => x.sum), 1);
     state.charts.kat = new Chart(document.getElementById('chKat'), {
       type: 'bar',
+      plugins: [barLabelPlugin],
       data: {
         labels: topK.map(x => x.key),
-        datasets: [{ label: 'Total Menit', data: topK.map(x => x.sum), backgroundColor: topK.map(x => /umum|luar|belum/i.test(x.key) ? '#94a3b8' : '#eab308'), borderRadius: 4 }]
+        datasets: [{
+          label: 'Total Menit',
+          data: topK.map(x => x.sum),
+          _counts: topK.map(x => x.cnt + 'x'),
+          _suffix: ' mnt',
+          backgroundColor: topK.map(x => /umum|luar|belum/i.test(x.key) ? '#64748b' : '#eab308'),
+          borderRadius: 4
+        }]
       },
-      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+      options: {
+        indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+        layout: { padding: { right: 64 } },
+        scales: { x: { suggestedMax: maxK * 1.28 } },
+        plugins: { legend: { display: false } }
+      }
     });
 
     const maxH = Math.max(...an.hourArr);
@@ -1116,18 +1271,25 @@
       type: 'bar',
       data: {
         labels: Array.from({length:24}, (_,i) => String(i).padStart(2,'0')),
-        datasets: [{ label: 'Kejadian', data: an.hourArr, backgroundColor: an.hourArr.map(v => v === maxH && v > 0 ? '#dc2626' : '#4f46e5'), borderRadius: 3 }]
+        datasets: [{ label: 'Kejadian', data: an.hourArr, backgroundColor: an.hourArr.map(v => v === maxH && v > 0 ? '#f43f5e' : '#6366f1'), borderRadius: 3 }]
       },
       options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
     });
 
+    const maxP = Math.max(...an.byPoi.map(x => x.sum), 1);
     state.charts.poi = new Chart(document.getElementById('chPoi'), {
       type: 'bar',
+      plugins: [barLabelPlugin],
       data: {
         labels: an.byPoi.map(x => `${x.poi} [${x.kat}]`),
-        datasets: [{ label: 'Total Menit', data: an.byPoi.map(x => x.sum), backgroundColor: '#0d9488', borderRadius: 4 }]
+        datasets: [{ label: 'Total Menit', data: an.byPoi.map(x => x.sum), _counts: an.byPoi.map(x => x.cnt + 'x'), _suffix: ' mnt', backgroundColor: '#14b8a6', borderRadius: 4 }]
       },
-      options: { indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+      options: {
+        indexAxis: 'y', responsive: true, maintainAspectRatio: false,
+        layout: { padding: { right: 64 } },
+        scales: { x: { suggestedMax: maxP * 1.25 } },
+        plugins: { legend: { display: false } }
+      }
     });
   }
 
